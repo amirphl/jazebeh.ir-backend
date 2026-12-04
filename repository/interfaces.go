@@ -141,6 +141,7 @@ type BundleRepository interface {
 // CampaignRepository defines the interface for campaign data access
 type CampaignRepository interface {
 	Repository[models.Campaign, models.CampaignFilter]
+	TitleExistsInBundle(ctx context.Context, bundleID uint, title string, excludeID uint) (bool, error)
 	ByID(ctx context.Context, id uint) (*models.Campaign, error)
 	ByUUID(ctx context.Context, uuid string) (*models.Campaign, error)
 	ByCustomerID(ctx context.Context, customerID uint, limit, offset int) ([]*models.Campaign, error)
@@ -158,8 +159,7 @@ type CampaignRepository interface {
 	CountByStatus(ctx context.Context, status models.CampaignStatus) (int, error)
 	GetPendingApproval(ctx context.Context, limit, offset int) ([]*models.Campaign, error)
 	GetScheduledCampaigns(ctx context.Context, from, to time.Time) ([]*models.Campaign, error)
-	AggregateClickCountsByCampaignIDs(ctx context.Context, campaignIDs []uint) (map[uint]int64, error)
-	AggregateClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint, startDate, endDate time.Time) (map[uint]int64, error)
+	ClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]int64, error)
 	AggregateTotalSentByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]uint64, error)
 }
 

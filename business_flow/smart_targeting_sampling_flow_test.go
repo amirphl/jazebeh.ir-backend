@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,10 +16,102 @@ import (
 	"github.com/lib/pq"
 )
 
+func TestSmartTargetingLineColorsAreIndependentOfProvider(t *testing.T) {
+	lineNumber := "30001234"
+	campaign := &models.Campaign{Spec: models.CampaignSpec{Platform: models.CampaignPlatformSMS, LineNumber: &lineNumber}}
+	for _, tc := range []struct {
+		provider  models.SMSProvider
+		selection models.SmartTargetingColorSelection
+		want      []string
+	}{
+		{models.SMSProviderPayamSMS, models.SmartTargetingColorBlack, []string{"black"}},
+		{models.SMSProviderCandoo, models.SmartTargetingColorWhiteThenPink, []string{"white", "pink"}},
+	} {
+		repo := &smartTargetingLineNumberRepositoryStub{line: &models.LineNumber{Provider: tc.provider, SmartTargetingColorSelection: tc.selection}}
+		got, err := smartTargetingAllowedColorsForCampaign(t.Context(), repo, campaign)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("provider %s selection %s: got %v, %v; want %v", tc.provider, tc.selection, got, err, tc.want)
+		}
+	}
+}
+
 type samplingSelectedTagRepositoryStub struct {
 	selected    []*models.CampaignSelectedTag
 	validateErr error
 	capacity    *int64
+}
+
+type samplingCostCampaignRepo struct {
+	repository.CampaignRepository
+	campaign *models.Campaign
+}
+
+func (r samplingCostCampaignRepo) ByID(context.Context, uint) (*models.Campaign, error) {
+	return r.campaign, nil
+}
+
+type samplingCostBasePriceRepo struct {
+	repository.PlatformBasePriceRepository
+}
+
+func (samplingCostBasePriceRepo) LatestByPlatform(context.Context, string) (*models.PlatformBasePrice, error) {
+	return &models.PlatformBasePrice{Price: 10}, nil
+}
+
+type samplingCostPagePriceRepo struct{ repository.PagePriceRepository }
+
+func (samplingCostPagePriceRepo) LatestByPlatform(context.Context, string) (*models.PagePrice, error) {
+	return &models.PagePrice{}, nil
+}
+
+func TestSmartTargetingTestCostsUsePreviewWithoutExactCapacity(t *testing.T) {
+	method := models.CampaignAudienceTargetingSmart
+	bundleID, sampleSize := uint(3), uint64(400)
+	previewedAt := time.Now().UTC()
+	campaign := &models.Campaign{
+		ID: 17, BundleID: &bundleID, Phase: models.CampaignPhaseTest, SampleSizePerTag: &sampleSize,
+		Spec:                              models.CampaignSpec{Platform: models.CampaignPlatformBale, AudienceTargetingMethod: &method, AudienceGrades: []string{"A"}},
+		SmartTargetingTestSatisfiedTagIDs: pq.Int64Array{9, 5}, SmartTargetingTestSamplingPreviewedAt: &previewedAt,
+	}
+	tags := &samplingSelectedTagRepositoryStub{selected: []*models.CampaignSelectedTag{
+		{CampaignID: 17, BundleID: 3, TagID: 9, SelectionOrder: 0},
+		{CampaignID: 17, BundleID: 3, TagID: 5, SelectionOrder: 1},
+	}}
+	hash, err := smartTargetingTestSamplingHash(campaign, []uint{9, 5}, []string{"A"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	campaign.SmartTargetingTestSamplingInputHash = &hash
+	flow := &CampaignFlowImpl{campaignRepo: samplingCostCampaignRepo{campaign: campaign}, selectedTagRepo: tags,
+		platformBaseRepo: samplingCostBasePriceRepo{}, pagePriceRepo: samplingCostPagePriceRepo{}}
+	for _, calculate := range []struct {
+		name string
+		run  func() (*dto.CalculateCampaignCostResponse, error)
+	}{
+		{"cost", func() (*dto.CalculateCampaignCostResponse, error) {
+			return flow.CalculateCampaignCost(t.Context(), &dto.CalculateCampaignCostRequest{CampaignID: 17}, nil)
+		}},
+		{"cost_v2", func() (*dto.CalculateCampaignCostResponse, error) {
+			return flow.CalculateCampaignCostV2(t.Context(), &dto.CalculateCampaignCostV2Request{CampaignID: 17, NumMessages: 1}, nil)
+		}},
+	} {
+		t.Run(calculate.name, func(t *testing.T) {
+			got, err := calculate.run()
+			if err != nil || got.NumTargetAudience != 800 || got.MaxTargetAudience != 800 || got.TotalCost != 8000 {
+				t.Fatalf("cost = %#v, error = %v", got, err)
+			}
+			campaign.SmartTargetingTestSamplingInputHash = nil
+			_, err = calculate.run()
+			campaign.SmartTargetingTestSamplingInputHash = &hash
+			if !errors.Is(err, ErrSmartTargetingTestPreviewRequired) {
+				t.Fatalf("missing preview error = %v", err)
+			}
+		})
+	}
+	campaign.Phase = models.CampaignPhaseExecution
+	if _, err := flow.CalculateCampaignCost(t.Context(), &dto.CalculateCampaignCostRequest{CampaignID: 17}, nil); !errors.Is(err, ErrSmartTargetingExactCapacityRequired) {
+		t.Fatalf("execution without exact capacity error = %v", err)
+	}
 }
 
 type smartTargetingLineNumberRepositoryStub struct {
@@ -203,7 +296,7 @@ func TestSmartTargetingTestSamplingAudienceQueryRestrictsSMSColors(t *testing.T)
 	lineNumber := "30001234"
 	campaign.Spec.LineNumber = &lineNumber
 	input, err = currentSmartTargetingTestSamplingInput(t.Context(), repo, &smartTargetingLineNumberRepositoryStub{
-		line: &models.LineNumber{LineNumber: lineNumber, Provider: models.SMSProviderCandoo},
+		line: &models.LineNumber{LineNumber: lineNumber, Provider: models.SMSProviderCandoo, SmartTargetingColorSelection: models.SmartTargetingColorBlack},
 	}, campaign)
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +572,7 @@ func TestSmartTargetingTestSamplingConfigurationInvalidatesOnlyEffectiveChanges(
 	campaign.Spec.Platform = models.CampaignPlatformSMS
 	campaign.Spec.LineNumber = &candooLine
 	lineRepo := &smartTargetingLineNumberRepositoryStub{lines: map[string]*models.LineNumber{
-		candooLine: {LineNumber: candooLine, Provider: models.SMSProviderCandoo},
+		candooLine: {LineNumber: candooLine, Provider: models.SMSProviderCandoo, SmartTargetingColorSelection: models.SmartTargetingColorBlack},
 		payamLine:  {LineNumber: payamLine, Provider: models.SMSProviderPayamSMS},
 	}}
 	changed, err = smartTargetingTestSamplingConfigurationChanged(

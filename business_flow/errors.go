@@ -50,6 +50,7 @@ var (
 	ErrCampaignUpdateNotAllowed                   = errors.New("campaign update not allowed")
 	ErrInsufficientCampaignCapacity               = errors.New("insufficient campaign capacity")
 	ErrCampaignTitleRequired                      = errors.New("campaign title is required")
+	ErrCampaignTitleDuplicate                     = errors.New("campaign title already exists in this bundle")
 	ErrCampaignContentRequired                    = errors.New("campaign content is required")
 	ErrCampaignLevel1Required                     = errors.New("campaign level 1 is required")
 	ErrCampaignLevel2sRequired                    = errors.New("at least one campaign level 2 is required")
@@ -180,11 +181,12 @@ var (
 	ErrBotInactive = errors.New("bot account is inactive")
 
 	// Line number related errors
-	ErrLineNumberValueRequired = errors.New("line number value is required")
-	ErrPriceFactorInvalid      = errors.New("price factor must be greater than zero")
-	ErrLineNumberAlreadyExists = errors.New("line number already exists")
-	ErrLineNumberNotFound      = errors.New("line number not found")
-	ErrLineNumberNotActive     = errors.New("line number is not active")
+	ErrLineNumberValueRequired    = errors.New("line number value is required")
+	ErrPriceFactorInvalid         = errors.New("price factor must be greater than zero")
+	ErrLineNumberAlreadyExists    = errors.New("line number already exists")
+	ErrLineNumberNotFound         = errors.New("line number not found")
+	ErrLineNumberNotActive        = errors.New("line number is not active")
+	ErrLineNumberUsageTypeInvalid = errors.New("line number usage type is invalid")
 
 	// Segment price factor errors
 	ErrLevel3Required                    = errors.New("level3 is required")
@@ -765,6 +767,10 @@ func IsLineNumberNotFound(err error) bool {
 
 func IsLineNumberNotActive(err error) bool {
 	return errors.Is(err, ErrLineNumberNotActive)
+}
+
+func IsLineNumberUsageTypeInvalid(err error) bool {
+	return errors.Is(err, ErrLineNumberUsageTypeInvalid)
 }
 
 func IsLevel3Required(err error) bool {

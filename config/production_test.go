@@ -151,6 +151,18 @@ func TestSchedulerDeploymentInheritsProductionConfigEnvironmentVariables(t *test
 	if !strings.Contains(string(schedulerDeployment), "EXTERNAL_SHORTLINK_ENABLED=false\n") {
 		t.Fatal("scheduler deployment must disable EXTERNAL_SHORTLINK_ENABLED")
 	}
+	if _, isOverridden := overridden["CLICK_RATE_SCHEDULER_ENABLED"]; !isOverridden ||
+		!strings.Contains(string(schedulerDeployment), "CLICK_RATE_SCHEDULER_ENABLED=false\n") ||
+		!strings.Contains(string(schedulerDeployment), "MAIN_CLICK_RATE_SETTING=\"$(source_env_value CLICK_RATE_SCHEDULER_ENABLED)\"") ||
+		!strings.Contains(string(schedulerDeployment), "\"${MAIN_CLICK_RATE_SETTING,,}\" == \"true\"") {
+		t.Fatal("click-rate scheduler must run only in the API container")
+	}
+	if _, isOverridden := overridden["SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED"]; !isOverridden ||
+		!strings.Contains(string(schedulerDeployment), "SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED=false\n") ||
+		!strings.Contains(string(schedulerDeployment), "MAIN_EXECUTION_CALCULATION_SETTING=\"$(source_env_value SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED)\"") ||
+		!strings.Contains(string(schedulerDeployment), "\"${MAIN_EXECUTION_CALCULATION_SETTING,,}\" == \"true\"") {
+		t.Fatal("Smart Targeting execution calculation must run only in the API container")
+	}
 	if !strings.Contains(string(schedulerDeployment), "[[ -n \"$expected\" && \"$expected\" != \\#* ]] || continue") {
 		t.Fatal("scheduler deployment must ignore comments while verifying its Docker env file")
 	}
@@ -161,6 +173,16 @@ func TestSchedulerDeploymentInheritsProductionConfigEnvironmentVariables(t *test
 		!strings.Contains(string(schedulerDeployment), "\"${MAIN_REFUND_SETTING,,}\" == \"true\"") ||
 		!strings.Contains(string(schedulerDeployment), "CAMPAIGN_REFUND_RECONCILIATION_SCHEDULER_ENABLED=false\n") {
 		t.Fatal("scheduler deployment must keep refund reconciliation in the API container")
+	}
+	for _, scheduler := range []string{
+		"CAMPAIGN_AUDIENCE_REPORT_SCHEDULER_ENABLED",
+		"BUNDLE_ACTION_FILE_SCHEDULER_ENABLED",
+	} {
+		if _, isOverridden := overridden[scheduler]; !isOverridden ||
+			!strings.Contains(string(schedulerDeployment), scheduler+"=false\n") ||
+			!strings.Contains(string(schedulerDeployment), "source_env_value "+scheduler) {
+			t.Fatalf("scheduler deployment must keep %s in the API container", scheduler)
+		}
 	}
 	missing := make(map[string]struct{})
 	for _, match := range productionConfigEnvCallPattern.FindAllStringSubmatch(string(productionConfig), -1) {
@@ -254,6 +276,34 @@ func TestLoadSchedulerConfigReadsTagTestPerformanceSettings(t *testing.T) {
 	}
 	if cfg.TagTestPerformanceSchedulerBatchSize != 17 {
 		t.Fatalf("TagTestPerformanceSchedulerBatchSize = %d, want 17", cfg.TagTestPerformanceSchedulerBatchSize)
+	}
+}
+
+func TestLoadSchedulerConfigReadsClickRateSettings(t *testing.T) {
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "true")
+	t.Setenv("CLICK_RATE_SCHEDULER_INTERVAL", "37s")
+	t.Setenv("CLICK_RATE_SCHEDULER_BATCH_SIZE", "777")
+	t.Setenv("CLICK_RATE_SCHEDULER_MAX_BATCHES_PER_RUN", "13")
+	t.Setenv("CLICK_RATE_SCHEDULER_JOB_TIMEOUT", "11s")
+
+	cfg := loadSchedulerConfig()
+	if !cfg.ClickRateSchedulerEnabled ||
+		cfg.ClickRateSchedulerInterval != 37*time.Second ||
+		cfg.ClickRateSchedulerBatchSize != 777 ||
+		cfg.ClickRateSchedulerMaxBatchesPerRun != 13 ||
+		cfg.ClickRateSchedulerJobTimeout != 11*time.Second {
+		t.Fatalf("click rate scheduler config = %+v", cfg)
+	}
+}
+
+func TestClickRateSchedulerEnabledByDefault(t *testing.T) {
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "")
+	if !loadSchedulerConfig().ClickRateSchedulerEnabled {
+		t.Fatal("click rate scheduler must be enabled by default")
+	}
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "false")
+	if loadSchedulerConfig().ClickRateSchedulerEnabled {
+		t.Fatal("explicit false must disable the click rate scheduler")
 	}
 }
 
