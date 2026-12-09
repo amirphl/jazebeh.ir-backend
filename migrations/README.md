@@ -4,10 +4,11 @@ This directory contains the ordered PostgreSQL schema history for Yamata no
 Orochi. The current schema head is:
 
 ```text
-0176_exclude_empty_click_recipients.sql
+0180_add_invoice_item_total.sql
+0181_create_transaction_invoice_pdfs.sql
 ```
 
-There are 178 numbered up files and 174 numbered down files. Both aggregate
+There are 183 numbered up files and 179 numbered down files. Both aggregate
 manifests currently include every matching file exactly once.
 
 ## Naming and ordering
@@ -27,15 +28,15 @@ number—is the migration identity:
 - `0104_create_sent_rubika_messages`
 - `0104_create_splus_status_results`
 
-New changes should use the next unused ordinal (`0177` after the current head),
+New changes should use the next unused ordinal (`0182` after the current head),
 include a down file whenever rollback is safe, and update both aggregate
 manifests. Do not edit a migration that may already have been deployed; add a
 corrective migration so every environment retains the same append-only history.
 
 ## Aggregate manifests
 
-[`run_all_up.sql`](run_all_up.sql) includes all 178 up files.
-[`run_all_down.sql`](run_all_down.sql) includes all 174 available down files
+[`run_all_up.sql`](run_all_up.sql) includes all 183 up files.
+[`run_all_down.sql`](run_all_down.sql) includes all 179 available down files
 once. Its order is the reverse filename order except for the existing
 `0034`/`0035` swap; treat the checked-in manifest order as canonical and review
 dependencies before changing it.
@@ -134,6 +135,13 @@ columns, constraints, indexes, and data representations while retaining the
 same table.
 
 ## Recent rollout notes
+
+### `0177`: deposit receipt notes
+
+Adds a non-null text note with an empty-string default for existing receipts
+and future inserts that omit it. Apply this migration before deploying the
+updated application. For rollback, restore the old application before dropping
+the column; the down migration permanently discards all stored notes.
 
 ### `0176`: exclude empty click recipients
 
@@ -331,6 +339,7 @@ every production change.
 | `0174` | Unique campaign titles per Bundle |
 | `0175` | Campaign listing and finalization metadata indexes |
 | `0176` | Remove materialized empty click recipients and correct counts |
+| `0177` | Customer notes on deposit receipts |
 
 ## Current schema areas
 
@@ -368,3 +377,16 @@ At head, the schema supports:
 9. Test the up migration and rollback on a disposable copy with
    `ON_ERROR_STOP=1`, including realistic data volume and failure recovery.
 10. Run affected application tests and update schema/API/operations docs.
+
+### `0179`: detach invoice audit action
+
+Adds `admin_detach_invoice_from_transaction` to the audit action enum. Apply before deploying the corresponding backend. The down migration is a no-op.
+
+### `0181`: transaction invoice PDF metadata
+
+Tracks staged, ready, and cleanup-pending private PDF files by invoice row and
+printable revision. The partial unique index permits one live record per
+invoice revision, while cleanup candidates are indexed by status and update
+time. The down migration drops the metadata table and does not remove files
+from the shared upload volume; remove persisted files separately before
+rolling this migration back.

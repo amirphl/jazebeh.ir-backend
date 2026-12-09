@@ -58,6 +58,27 @@ func NewTransactionRepository(db *gorm.DB) TransactionRepository {
 	}
 }
 
+// LockTransactionForUpdate serializes invoice and external-invoice changes for
+// one transaction. The caller must provide an active transaction context.
+func LockTransactionForUpdate(ctx context.Context, transactionID uint) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	return tx.WithContext(ctx).Exec("SELECT id FROM transactions WHERE id = ? FOR UPDATE", transactionID).Error
+}
+
+// LockTransactionForShare coordinates buyer invoice reads with admin update
+// locks while allowing concurrent buyer reads. The caller must provide an
+// active transaction context.
+func LockTransactionForShare(ctx context.Context, transactionID uint) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	return tx.WithContext(ctx).Exec("SELECT id FROM transactions WHERE id = ? FOR SHARE", transactionID).Error
+}
+
 // ByID finds a transaction by ID
 func (r *TransactionRepositoryImpl) ByID(ctx context.Context, id uint) (*models.Transaction, error) {
 	db := r.getDB(ctx)
@@ -231,6 +252,8 @@ func (r *TransactionRepositoryImpl) GetAdminListWithCustomer(
 	var transactions []*models.Transaction
 
 	query := db.Model(&models.Transaction{}).
+		Select("transactions.*, active_invoice.invoice_id AS transaction_invoice_id").
+		Joins("LEFT JOIN (SELECT id AS invoice_id, transaction_id AS invoice_transaction_id FROM transaction_invoices WHERE deleted_at IS NULL) AS active_invoice ON active_invoice.invoice_transaction_id = transactions.id").
 		Preload("Customer").
 		Preload("Customer.AccountType")
 	query = r.applyFilter(query, filter)
@@ -390,8 +413,10 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 	db := r.getDB(ctx)
 
 	query := db.Model(&models.Transaction{}).
-		Where("wallet_id = ?", walletID).
-		Where("customer_id = ?", customerID).
+		Joins("LEFT JOIN transaction_invoices AS ti ON ti.transaction_id = transactions.id AND ti.deleted_at IS NULL").
+		Select("transactions.*, ti.id AS transaction_invoice_id").
+		Where("transactions.wallet_id = ?", walletID).
+		Where("transactions.customer_id = ?", customerID).
 		Where(`((metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?))`,
 			models.TransactionSourceIncreaseCustomerFreePlusCredit, "increase_customer_free_plus_credit",
 			models.TransactionSourceIncreaseAgencyShareWithTax, "increase_agency_share_with_tax",
@@ -400,16 +425,16 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 			"admin_campaign_cancel", "cancel_campaign_refund_spent")
 
 	if startDate != nil {
-		query = query.Where("created_at >= ?", *startDate)
+		query = query.Where("transactions.created_at >= ?", *startDate)
 	}
 	if endDate != nil {
-		query = query.Where("created_at <= ?", *endDate)
+		query = query.Where("transactions.created_at <= ?", *endDate)
 	}
 	if txType != nil {
-		query = query.Where("type = ?", *txType)
+		query = query.Where("transactions.type = ?", *txType)
 	}
 	if status != nil {
-		query = query.Where("status = ?", *status)
+		query = query.Where("transactions.status = ?", *status)
 	}
 
 	var total int64
@@ -425,7 +450,7 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 	}
 
 	var transactions []*models.Transaction
-	if err := query.Order("id DESC").Find(&transactions).Error; err != nil {
+	if err := query.Order("transactions.id DESC").Find(&transactions).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -715,4 +740,20 @@ func (r *TransactionRepositoryImpl) AggregateCustomersShares(
 		return nil, err
 	}
 	return rows, nil
+}
+
+// RemoveCustomerInvoiceAssociation removes only the invoice metadata key under an active transaction.
+func RemoveCustomerInvoiceAssociation(ctx context.Context, id uint, updatedAt time.Time) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	result := tx.WithContext(ctx).Model(&models.Transaction{}).Where("id = ?", id).Updates(map[string]any{"metadata": gorm.Expr("metadata - 'customer_invoice_uuid'"), "updated_at": updatedAt})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("invoice detach affected unexpected number of rows")
+	}
+	return nil
 }

@@ -451,6 +451,26 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	paymentRequestRepo := repository.NewPaymentRequestRepository(db)
 	balanceSnapshotRepo := repository.NewBalanceSnapshotRepository(db)
 	transactionRepo := repository.NewTransactionRepository(db)
+	transactionInvoiceRepo := repository.NewTransactionInvoiceRepository(db)
+	transactionInvoicePDFRepo := repository.NewTransactionInvoicePDFRepository(db)
+	transactionInvoicePDFRuntime, err := services.StartTransactionInvoicePDFRuntime(
+		cfg.Scheduler.TransactionInvoicePDFStorageRoot,
+		"",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("initialize transaction invoice PDF runtime: %w", err)
+	}
+	runtimeTransferred := false
+	defer func() {
+		if !runtimeTransferred {
+			_ = transactionInvoicePDFRuntime.Close()
+		}
+	}()
+	stopFuncs = append(stopFuncs, func() {
+		if err := transactionInvoicePDFRuntime.Close(); err != nil {
+			log.Printf("Error closing transaction invoice PDF runtime: %v", err)
+		}
+	})
 	agencyDiscountRepo := repository.NewAgencyDiscountRepository(db)
 	depositReceiptRepo := repository.NewDepositReceiptRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
@@ -645,6 +665,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		auditRepo,
 		balanceSnapshotRepo,
 		transactionRepo,
+		transactionInvoiceRepo,
 		agencyDiscountRepo,
 		depositReceiptRepo,
 		multimediaRepo,
@@ -665,6 +686,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		auditRepo,
 		balanceSnapshotRepo,
 		transactionRepo,
+		transactionInvoiceRepo,
 		agencyDiscountRepo,
 		depositReceiptRepo,
 		multimediaRepo,
@@ -673,6 +695,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		cfg.System,
 		cfg.Deployment,
 	)
+	transactionInvoiceFlow := businessflow.NewTransactionInvoiceFlow(transactionInvoiceRepo, transactionRepo, customerRepo, db)
 
 	// Initialize CryptoPaymentFlow (providers registry)
 	providers := map[string]services.CryptoPaymentProvider{}
@@ -857,8 +880,15 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		bundleActionFlow,
 		campaignAudienceReportJobFlow,
 	)
-	paymentHandler := handlers.NewPaymentHandler(paymentFlow, cfg.MockExternal)
-	paymentAdminHandler := handlers.NewPaymentAdminHandler(paymentAdminFlow)
+	transactionInvoicePDFFlow := businessflow.NewTransactionInvoicePDFFlow(transactionInvoicePDFRepo, transactionInvoicePDFRuntime.Store(), transactionInvoicePDFRuntime.Renderer(), transactionInvoiceFlow)
+	stopFuncs = append(stopFuncs, scheduler.StartTransactionInvoicePDFCleanup(context.Background(), transactionInvoicePDFFlow))
+	paymentHandler := handlers.NewPaymentHandler(
+		paymentFlow,
+		transactionInvoiceFlow,
+		transactionInvoicePDFFlow,
+		cfg.MockExternal,
+	)
+	paymentAdminHandler := handlers.NewPaymentAdminHandler(paymentAdminFlow, transactionInvoiceFlow)
 	cryptoPaymentHandler := handlers.NewCryptoPaymentHandler(cryptoPaymentFlow, cfg)
 	agencyHandler := handlers.NewAgencyHandler(agencyFlow)
 	authAdminHandler := handlers.NewAuthAdminHandler(adminAuthFlow)
@@ -1255,6 +1285,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		stopLocalClicks: stopLocalClickBuffer,
 	}
 
+	runtimeTransferred = true
 	return application, nil
 }
 

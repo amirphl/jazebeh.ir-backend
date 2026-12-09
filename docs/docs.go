@@ -1792,7 +1792,7 @@ const docTemplate = `{
         },
         "/api/v1/admin/payments/deposit-receipts": {
             "get": {
-                "description": "Lists deposit receipts with optional filters and previews.",
+                "description": "Lists deposit receipts with optional filters, previews, and note (including an empty note).",
                 "produces": [
                     "application/json"
                 ],
@@ -2007,6 +2007,213 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/admin/payments/transaction-invoices": {
+            "post": {
+                "description": "Creates an editable invoice for a transaction UUID. Dates use Jalali YYYY-MM-DD; amounts are whole tomans. Line totals and service subtotal are calculated by the server; submitted values are ignored. Line total is editable total minus discount; omitted tax defaults to 10 percent of subtotal. Explicit totals override calculations. An active or external invoice causes a conflict.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Create transaction invoice",
+                "parameters": [
+                    {
+                        "description": "Invoice content",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.TransactionInvoiceCreateSwagger"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Invoice conflict",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/payments/transaction-invoices/{transaction_uuid}": {
+            "get": {
+                "description": "Returns the active invoice; deleted invoices are hidden. Amounts are in tomans and dates use Jalali YYYY-MM-DD.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Get transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Omitted fields are preserved; null clears a field. An items array replaces existing items in order. Submitted line totals and service subtotal are ignored; line totals and subtotal are recalculated from items, while default tax and payable recalculate when dependencies change unless explicitly supplied. Invoice number and transaction association are immutable.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Update transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Invoice content",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.TransactionInvoiceUpdateSwagger"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input or immutable field",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Soft-deletes the active invoice, permitting a replacement invoice or external link.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Delete transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/admin/payments/transactions": {
             "get": {
                 "description": "Lists filtered transactions where source=payment_callback_increase_customer_free_plus_credit and",
@@ -2167,6 +2374,82 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/payments/transactions/{transaction_uuid}/invoice": {
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Detach uploaded invoice from transaction",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminDetachInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -4277,6 +4560,19 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "format": "uuid",
+                        "description": "Owned campaign UUID that scopes selection state, attribution counts, and the used_in_campaign filter",
+                        "name": "selected_campaign_uuid",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Return only tags saved in the selected campaign's selection; requires selected_campaign_uuid",
+                        "name": "used_in_campaign",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "Case-insensitive tag name or display-title search (maximum 200 characters)",
                         "name": "search",
                         "in": "query"
@@ -4332,7 +4628,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Available tag page",
+                        "description": "Tag page and selection state for the optional campaign",
                         "schema": {
                             "allOf": [
                                 {
@@ -4350,7 +4646,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid bundle ID, capacity, pagination, search, or sort; persona score unavailable",
+                        "description": "Invalid bundle ID, campaign UUID, used_in_campaign, capacity, pagination, search, or sort; campaign from another bundle; persona score unavailable",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -4362,19 +4658,19 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Bundle belongs to another customer",
+                        "description": "Bundle or selected campaign belongs to another customer",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
                     "404": {
-                        "description": "Bundle not found",
+                        "description": "Bundle or selected campaign not found",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
                     "500": {
-                        "description": "Tag or evaluation lookup failed",
+                        "description": "Tag, evaluation, or selection lookup failed",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -7492,7 +7788,7 @@ const docTemplate = `{
         },
         "/api/v1/payments/deposit-receipts": {
             "get": {
-                "description": "Returns the user's submitted deposit receipts with status and metadata.",
+                "description": "Returns the user's submitted deposit receipts with status, metadata, and note (including an empty note).",
                 "produces": [
                     "application/json"
                 ],
@@ -7548,7 +7844,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Upload a bank deposit receipt file (base64) for finance review; balance is credited only after approval.",
+                "description": "Upload a bank deposit receipt file (base64) for finance review with an optional note of up to 2,000 Unicode characters; balance is credited only after approval.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7982,6 +8278,71 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/payments/transaction-invoices/{transaction_uuid}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Downloads the customer's saved invoice as a PDF attachment. Errors use the JSON API response envelope.",
+                "produces": [
+                    "application/pdf",
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments"
+                ],
+                "summary": "Get transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Invoice PDF attachment",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid transaction UUID",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid authentication, or inactive customer",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Transaction belongs to another customer",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -9293,7 +9654,6 @@ const docTemplate = `{
                 },
                 "amount_with_tax": {
                     "type": "integer",
-                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "customer_id": {
@@ -9844,6 +10204,23 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.AdminDetachInvoiceResponse": {
+            "type": "object",
+            "properties": {
+                "customer_invoice_uuid": {
+                    "type": "string"
+                },
+                "detached": {
+                    "type": "boolean"
+                },
+                "invoice_type": {
+                    "type": "string"
+                },
+                "transaction_uuid": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.AdminDownloadShortLinksByScenarioNameRegexRequest": {
             "type": "object",
             "required": [
@@ -10350,7 +10727,6 @@ const docTemplate = `{
             "properties": {
                 "amount_with_tax": {
                     "type": "integer",
-                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "customer_id": {
@@ -10673,6 +11049,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                },
+                "transaction_invoice_id": {
+                    "type": "integer"
                 },
                 "uuid": {
                     "type": "string"
@@ -11824,7 +12203,6 @@ const docTemplate = `{
                 "amount": {
                     "description": "Amount including tax in tomans",
                     "type": "integer",
-                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "lang": {
@@ -12416,6 +12794,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "lang": {
+                    "type": "string"
+                },
+                "note": {
                     "type": "string"
                 },
                 "preview_base64": {
@@ -13709,6 +14090,10 @@ const docTemplate = `{
         "dto.SmartTargetingTagItem": {
             "type": "object",
             "properties": {
+                "attributed_audience_count": {
+                    "description": "AttributedAudienceCount counts persisted scheduler attributions for the\ncampaign, bundle, and tag across Test and Execution records. It remains\nzero for selected tags that have not yet been attributed.",
+                    "type": "integer"
+                },
                 "bundle_persona_fit_score": {
                     "type": "number"
                 },
@@ -13724,6 +14109,9 @@ const docTemplate = `{
                 "fit_level": {
                     "type": "string"
                 },
+                "overall_action_count": {
+                    "type": "integer"
+                },
                 "overall_avg_atr": {
                     "type": "number"
                 },
@@ -13731,14 +14119,18 @@ const docTemplate = `{
                     "description": "OverallAvgCTR is Bundle-scoped across attributable Test and Execution\nCampaigns and remains null when no attributed audience has been delivered.",
                     "type": "number"
                 },
+                "overall_eligible_delivered_count": {
+                    "type": "integer"
+                },
                 "relation_type": {
                     "type": "string"
                 },
                 "selected": {
+                    "description": "Selected reports saved membership in the campaign supplying the current\nlist context and is false when that context is absent.",
                     "type": "boolean"
                 },
                 "selected_count": {
-                    "description": "Campaign-specific fields are populated only by the campaign-scoped tag\nendpoint and remain null before a report has been prepared.",
+                    "description": "Campaign-specific report fields are populated by the campaign-scoped tag\nendpoint. They remain null before that Campaign's report has been\nprepared.",
                     "type": "integer"
                 },
                 "sent_count": {
@@ -13755,8 +14147,14 @@ const docTemplate = `{
                 "tag_id": {
                     "type": "integer"
                 },
+                "test_action_count": {
+                    "type": "integer"
+                },
                 "test_campaign_ctr": {
                     "type": "number"
+                },
+                "test_eligible_delivered_count": {
+                    "type": "integer"
                 },
                 "test_phase_avg_atr": {
                     "description": "ATR values use the same Bundle scope as CTR.",
@@ -13765,6 +14163,16 @@ const docTemplate = `{
                 "test_phase_avg_ctr": {
                     "description": "TestPhaseAvgCTR is the weighted Bundle/tag Test CTR. It is null when the\nmaterialized denominator is zero or no Test report exists.",
                     "type": "number"
+                },
+                "total_overall_click_count": {
+                    "type": "integer"
+                },
+                "total_overall_delivered_count": {
+                    "type": "integer"
+                },
+                "total_overall_selected_count": {
+                    "description": "raw counts",
+                    "type": "integer"
                 },
                 "total_test_click_count": {
                     "type": "integer"
@@ -13780,6 +14188,10 @@ const docTemplate = `{
                 },
                 "used_in_bundle": {
                     "description": "UsedInBundle reports whether the scheduler has actually attributed this\ntag to at least one audience in a running, interrupted, executed, or\nexpired campaign for this bundle. Both Test and Execution phases count.",
+                    "type": "boolean"
+                },
+                "used_in_campaign": {
+                    "description": "UsedInCampaign matches Selected: both derive from saved selection\nmembership. It does not imply scheduler attribution.",
                     "type": "boolean"
                 }
             }
@@ -13902,7 +14314,6 @@ const docTemplate = `{
             "properties": {
                 "amount": {
                     "type": "integer",
-                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "content_type": {
@@ -13931,6 +14342,10 @@ const docTemplate = `{
                         "FA",
                         "EN"
                     ]
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": 2000
                 }
             }
         },
@@ -14089,6 +14504,10 @@ const docTemplate = `{
                     "description": "Transaction status",
                     "type": "string"
                 },
+                "transaction_invoice_id": {
+                    "description": "Active structured invoice discovery hint",
+                    "type": "integer"
+                },
                 "uuid": {
                     "description": "Transaction UUID",
                     "type": "string"
@@ -14141,6 +14560,303 @@ const docTemplate = `{
                             "$ref": "#/definitions/dto.TransactionHistoryPaginationInfo"
                         }
                     ]
+                }
+            }
+        },
+        "dto.TransactionInvoiceCreateSwagger": {
+            "type": "object",
+            "required": [
+                "transaction_uuid"
+            ],
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemRequest"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "description": "ServiceSubtotal is accepted for compatibility but calculated by the server.",
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
+                },
+                "transaction_uuid": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.TransactionInvoiceItemRequest": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "discount_amount": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "string"
+                },
+                "service_code": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "unit_price": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.TransactionInvoiceItemResponse": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "discount_amount": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "line_total": {
+                    "type": "integer"
+                },
+                "position": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "string"
+                },
+                "service_code": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "unit_price": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.TransactionInvoiceResponse": {
+            "type": "object",
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "invoice_number": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemResponse"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
+                },
+                "transaction_uuid": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.TransactionInvoiceUpdateSwagger": {
+            "type": "object",
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemRequest"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "description": "ServiceSubtotal is accepted for compatibility but calculated by the server.",
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
                 }
             }
         },

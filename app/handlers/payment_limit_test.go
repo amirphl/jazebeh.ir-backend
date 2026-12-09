@@ -11,8 +11,8 @@ import (
 )
 
 func TestPaymentAmountValidation(t *testing.T) {
-	customerValidator := NewPaymentHandler(nil, false).validator
-	adminValidator := NewPaymentAdminHandler(nil).(*PaymentAdminHandler).validator
+	customerValidator := NewPaymentHandler(nil, nil, nil, false).validator
+	adminValidator := NewPaymentAdminHandler(nil, nil).(*PaymentAdminHandler).validator
 
 	for _, amount := range []uint64{999, 1000, utils.MaxPaymentAmountWithTax, utils.MaxPaymentAmountWithTax + 1} {
 		valid := amount >= 1000 && amount <= utils.MaxPaymentAmountWithTax
@@ -46,7 +46,7 @@ func TestPaymentAmountValidation(t *testing.T) {
 
 func TestProformaPreviewRejectsAmountAboveLimit(t *testing.T) {
 	app := fiber.New()
-	handler := NewPaymentHandler(nil, false)
+	handler := NewPaymentHandler(nil, nil, nil, false)
 	app.Get("/preview", func(c fiber.Ctx) error {
 		c.Locals("customer_id", uint(1))
 		return handler.PreviewProformaInvoiceByAmount(c)
