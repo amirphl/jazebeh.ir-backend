@@ -6,9 +6,11 @@ Orochi. The current schema head is:
 ```text
 0180_add_invoice_item_total.sql
 0181_create_transaction_invoice_pdfs.sql
+0182_create_blocked_audiences.sql
+0183_create_campaign_monitoring.sql
 ```
 
-There are 183 numbered up files and 179 numbered down files. Both aggregate
+There are 185 numbered up files and 181 numbered down files. Both aggregate
 manifests currently include every matching file exactly once.
 
 ## Naming and ordering
@@ -28,15 +30,15 @@ number—is the migration identity:
 - `0104_create_sent_rubika_messages`
 - `0104_create_splus_status_results`
 
-New changes should use the next unused ordinal (`0182` after the current head),
+New changes should use the next unused ordinal (`0184` after the current head),
 include a down file whenever rollback is safe, and update both aggregate
 manifests. Do not edit a migration that may already have been deployed; add a
 corrective migration so every environment retains the same append-only history.
 
 ## Aggregate manifests
 
-[`run_all_up.sql`](run_all_up.sql) includes all 183 up files.
-[`run_all_down.sql`](run_all_down.sql) includes all 179 available down files
+[`run_all_up.sql`](run_all_up.sql) includes all 185 up files.
+[`run_all_down.sql`](run_all_down.sql) includes all 181 available down files
 once. Its order is the reverse filename order except for the existing
 `0034`/`0035` swap; treat the checked-in manifest order as canonical and review
 dependencies before changing it.
@@ -135,6 +137,14 @@ columns, constraints, indexes, and data representations while retaining the
 same table.
 
 ## Recent rollout notes
+
+### `0183`: campaign delivery and click-integrity monitoring
+
+Creates uniquely keyed evaluation records and complete per-click discrepancy records for the two daily monitors. Apply this migration before deploying the application; rollback removes all monitoring evaluation and diagnostic history.
+
+### `0182`: globally blocked campaign audiences
+
+Creates the global `blocked_audiences` denylist without changing existing campaigns or their persisted audience allocations. The `audience_id` primary key provides the unique B-tree index used by Standard, Excel, and Smart Targeting eligibility anti-joins. Apply this migration before deploying the backend that references the table. The down migration drops the denylist and its configured audience IDs.
 
 ### `0177`: deposit receipt notes
 
@@ -340,6 +350,7 @@ every production change.
 | `0175` | Campaign listing and finalization metadata indexes |
 | `0176` | Remove materialized empty click recipients and correct counts |
 | `0177` | Customer notes on deposit receipts |
+| `0182` | Global blocked-audience exclusions for every campaign targeting method |
 
 ## Current schema areas
 
@@ -357,8 +368,9 @@ At head, the schema supports:
   audience/tag attribution;
 - wallets, immutable transactions, balance snapshots, fiat payments, deposit
   receipts, invoices, crypto payments, taxes, and agency discounts;
-- audience profiles, tags, source hierarchy/statistics, segment factors,
-  page/base prices, platform settings, line numbers, short links/clicks,
+- audience profiles, global campaign-audience blocking, tags, source
+  hierarchy/statistics, segment factors, page/base prices, platform settings,
+  line numbers, short links/clicks,
   multimedia, and tickets.
 
 ## Adding a migration

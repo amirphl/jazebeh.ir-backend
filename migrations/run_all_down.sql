@@ -3,6 +3,12 @@
 
 \set ON_ERROR_STOP on
 
+\echo 'Running 0183_create_campaign_monitoring_down.sql...'
+\i migrations/0183_create_campaign_monitoring_down.sql
+
+\echo 'Running 0182_create_blocked_audiences_down.sql...'
+\i migrations/0182_create_blocked_audiences_down.sql
+
 \echo 'Running 0181_create_transaction_invoice_pdfs_down.sql...'
 \i migrations/0181_create_transaction_invoice_pdfs_down.sql
 
