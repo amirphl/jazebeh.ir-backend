@@ -73,15 +73,32 @@ values after deployment.
 | Redis/cache | `CACHE_*`, `REDIS_PASSWORD` | Compose injects `redis://redis-beta:6379` for the app. |
 | Deployment | `DOMAIN`, `API_DOMAIN`, `MONITORING_DOMAIN`, `SENTRY_*_DOMAIN`, `PGADMIN_*`, `CERTBOT_EMAIL`, `GRAFANA_ADMIN_PASSWORD`, backup variables | The deployment script renders nginx from the explicit domain argument. pgAdmin credential paths refer to protected host files; they are not credential values. |
 | Business identities | `ADMIN_*`, `SYSTEM_*`, `TAX_*` | UUIDs must match the database identities and wallets. |
-| Messaging | `SMS_*`, `PAYAM_SMS_*`, `BALE_*`, `RUBIKA_*`, `SPLUS_*`, `MESSAGE_*` | Bale provider behavior is documented in [`bale.md`](bale.md). |
+| Messaging | `SMS_*`, `PAYAM_SMS_*`, `BALE_*`, `RUBIKA_*`, `SPLUS_*`, `MESSAGE_*`, `IR_HTTPS_PROXY` | The optional IR proxy applies to OTP SMS, campaign sends, test sends, and Payam/Candoo balance checks. Bale provider behavior is documented in [`bale.md`](bale.md). |
 | Payments | `ATIPAY_*`, `CRYPTO_*`, `OXA_*` | Set `CRYPTO_ENABLED=false` to disable crypto payments; only OxaPay is accepted when enabled. |
 | Bot/schedulers | `BOT_*`, `CAMPAIGN_*`, `SMART_TARGETING_*_SCHEDULER_*`, `TAG_TEST_PERFORMANCE_SCHEDULER_*`, `CLICK_RATE_SCHEDULER_*`, `BUNDLE_ACTION_FILE_SCHEDULER_*` | Production deliberately splits API-owned and campaign-execution workers. |
-| Smart-tag evaluation | `SMART_TAG_EVALUATION_*`, `OPENAI_API_KEY`, `IR_HTTPS_PROXY` | The API owns these jobs in the current production topology. |
+| Smart-tag evaluation | `SMART_TAG_EVALUATION_*`, `OPENAI_API_KEY` | The API owns these jobs in the current production topology. Use `SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY` for a dedicated OpenAI proxy. |
 | Certificate monitor | `CERT_ALERT_*`, `DOMAIN_MONITOR_*` | Monitoring checks and alerts; it does not issue or renew certificates. |
 
 Comma-separated values are used for string slices such as origins, supported
 coins, admin mobiles, API keys, and IP lists. `ADMIN_2FA_MOBILES` is a
 comma-separated `mobile:value` map.
+
+## Outbound proxies
+
+`IR_HTTPS_PROXY` configures the shared PayamSMS, Candoo, Bale, Rubika, and Splus
+provider transport. `SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY` configures only the
+OpenAI client. A non-empty explicit proxy overrides the standard environment
+proxy on that transport. Empty, whitespace-only, and case-insensitive `null`
+values mean no explicit proxy; the default Go transport then continues to honor
+`HTTP_PROXY`, `HTTPS_PROXY`, their lowercase forms, and `NO_PROXY`/`no_proxy`.
+
+Explicit proxy URLs must be absolute and use `http`, `https`, or `socks5`.
+Invalid non-empty standard or explicit proxy URLs fail configuration or client
+initialization instead of surfacing later as provider request errors. Proxy
+credentials are redacted from test-send logs and omitted from parser errors.
+The beta Compose file passes standard proxy variables through with empty
+defaults and supplies internal application, PostgreSQL, and Redis hosts in the
+default `NO_PROXY` bypass list.
 
 ## Production scheduler ownership
 
