@@ -449,6 +449,16 @@ admissions. Candoo remains bounded by `CANDOO_SMS_MAX_REQUESTS_PER_SECOND`, whic
 defaults to `20` (one request per 50 ms); adjust that separate vendor limit only
 after confirming gateway capacity.
 
+The API exclusively owns the daily campaign delivery-rate and click-integrity
+monitors, which default to `02:00` and `03:00` Asia/Tehran. Keep both
+`CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED=true` and
+`CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED=true` in `.env.beta`; the isolated
+worker disables both. `CAMPAIGN_MONITOR_LOOKBACK_DAYS=5` selects the fifth
+previous Tehran calendar day, not yesterday. The default delivery warning
+threshold is `CAMPAIGN_DELIVERY_RATE_THRESHOLD=0.8`. Review the retry, schedule,
+and timeout settings in `env.template` before deployment. Migration `0183` must
+be applied before these monitors start.
+
 If you specifically need to remove the old container object first, stop and remove only that service container, then start it again through Compose with `.env.beta`:
 
 ```bash

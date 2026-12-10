@@ -158,9 +158,9 @@ for the initial restore. Do not replace the canonical scripts with manual
 ## 6. Migration-state rules
 
 The current schema head is
-`0174_make_bundle_campaign_titles_unique.sql`. The aggregate up manifest has 176
-files, including duplicate ordinals `0024` and `0104`; the complete filename is
-the migration identity. There are 173 down files. The application does not use
+`0183_create_campaign_monitoring.sql`. The aggregate up manifest has 184 files,
+including duplicate ordinals `0024` and `0104`; the complete filename is the
+migration identity. There are 180 down files. The application does not use
 `golang-migrate`, does not create `schema_migrations`, and does not automatically
 run migrations on startup.
 

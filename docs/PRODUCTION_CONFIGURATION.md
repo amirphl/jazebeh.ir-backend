@@ -75,7 +75,7 @@ values after deployment.
 | Business identities | `ADMIN_*`, `SYSTEM_*`, `TAX_*` | UUIDs must match the database identities and wallets. |
 | Messaging | `SMS_*`, `PAYAM_SMS_*`, `BALE_*`, `RUBIKA_*`, `SPLUS_*`, `MESSAGE_*`, `IR_HTTPS_PROXY` | The optional IR proxy applies to OTP SMS, campaign sends, test sends, and Payam/Candoo balance checks. Bale provider behavior is documented in [`bale.md`](bale.md). |
 | Payments | `ATIPAY_*`, `CRYPTO_*`, `OXA_*` | Set `CRYPTO_ENABLED=false` to disable crypto payments; only OxaPay is accepted when enabled. |
-| Bot/schedulers | `BOT_*`, `CAMPAIGN_*`, `SMART_TARGETING_*_SCHEDULER_*`, `TAG_TEST_PERFORMANCE_SCHEDULER_*`, `CLICK_RATE_SCHEDULER_*`, `BUNDLE_ACTION_FILE_SCHEDULER_*` | Production deliberately splits API-owned and campaign-execution workers. |
+| Bot/schedulers | `BOT_*`, `CAMPAIGN_*`, `SMART_TARGETING_*_SCHEDULER_*`, `TAG_TEST_PERFORMANCE_SCHEDULER_*`, `CLICK_RATE_SCHEDULER_*`, `BUNDLE_ACTION_FILE_SCHEDULER_*` | Production deliberately splits API-owned and campaign-execution workers. The API exclusively owns daily delivery-rate and click-integrity monitors. |
 | Smart-tag evaluation | `SMART_TAG_EVALUATION_*`, `OPENAI_API_KEY` | The API owns these jobs in the current production topology. Use `SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY` for a dedicated OpenAI proxy. |
 | Certificate monitor | `CERT_ALERT_*`, `DOMAIN_MONITOR_*` | Monitoring checks and alerts; it does not issue or renew certificates. |
 
@@ -106,6 +106,15 @@ The checked-in production workflow requires the following `.env.beta` values:
 
 ```env
 CAMPAIGN_EXECUTION_ENABLED=false
+CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED=true
+CAMPAIGN_DELIVERY_RATE_MONITOR_SCHEDULE=02:00
+CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED=true
+CAMPAIGN_CLICK_INTEGRITY_MONITOR_SCHEDULE=03:00
+CAMPAIGN_MONITOR_LOOKBACK_DAYS=5
+CAMPAIGN_DELIVERY_RATE_THRESHOLD=0.8
+CAMPAIGN_MONITOR_NOTIFICATION_MAX_ATTEMPTS=3
+CAMPAIGN_MONITOR_NOTIFICATION_RETRY_DELAY=1s
+CAMPAIGN_MONITOR_JOB_TIMEOUT=15m
 SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED=true
 SMART_TARGETING_TEST_SAMPLING_SCHEDULER_ENABLED=true
 SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED=true
@@ -121,6 +130,14 @@ SMART_TAG_EVALUATION_SCHEDULER_ENABLED=true
 SMART_TAG_EVALUATION_DAILY_LIMIT_PER_CUSTOMER=2
 CAMPAIGN_MESSAGE_SEND_MOCK_ENABLED=false
 ```
+
+Both campaign monitors are independent of `CAMPAIGN_EXECUTION_ENABLED`. The API
+owns them exclusively; the isolated worker and staging campaign worker explicitly
+disable them. Each run selects the single Tehran calendar day
+`CAMPAIGN_MONITOR_LOOKBACK_DAYS` before the run date. A delivery rate below
+`CAMPAIGN_DELIVERY_RATE_THRESHOLD` or any click-integrity discrepancy triggers an
+administrator warning. Ambiguous provider notification outcomes require manual
+reconciliation rather than automatic resending.
 
 `scripts/deploy-campaign-scheduler-beta.sh` derives a private worker from the
 running API container and overrides those responsibilities:

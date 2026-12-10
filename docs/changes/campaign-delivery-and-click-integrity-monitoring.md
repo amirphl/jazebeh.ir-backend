@@ -1,6 +1,6 @@
 # Campaign delivery and click-integrity monitoring
 
-The daily monitors run at 02:00 and 03:00 Asia/Tehran by default and select the configured previous Tehran calendar day. They store evaluations in `campaign_monitor_evaluations` and click details in `campaign_click_integrity_discrepancies` (migration 0183).
+The daily monitors run at 02:00 and 03:00 Asia/Tehran by default and select one previous Tehran calendar day using `CAMPAIGN_MONITOR_LOOKBACK_DAYS` (default `5`, meaning the fifth previous day, not yesterday). They store evaluations in `campaign_monitor_evaluations` and click details in `campaign_click_integrity_discrepancies` (migration 0183). The API exclusively owns both monitors; isolated production and staging campaign workers disable them. Delivery warnings use `CAMPAIGN_DELIVERY_RATE_THRESHOLD` (default `0.8`). Schedules, retry attempts/delay, and job timeout are configured with the remaining `CAMPAIGN_*_MONITOR_*` variables in `env.template`.
 
 Delivery rate is provider `aggregatedTotalSent` divided by the resolved audience count in `processed_campaigns.audience_ids`. Empty audiences and counts exceeding the audience are logged for manual investigation. Clicks are matched by campaign and phone to a sent record whose provider status reports `total_parts > 0` and `total_parts = total_delivered_parts`. Missing status records are discrepancies.
 
