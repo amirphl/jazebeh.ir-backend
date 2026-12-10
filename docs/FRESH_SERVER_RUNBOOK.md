@@ -440,10 +440,14 @@ from starting unbounded simultaneous allocations; raise it only after
 monitoring lock waits and database headroom.
 
 `SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY` controls the per-campaign SMS submission
-window (default `5`, valid range `1`–`5`). Candoo remains bounded by
-`CANDOO_SMS_MAX_REQUESTS_PER_SECOND`, which defaults to `20` (one request per
-50 ms); adjust that separate vendor limit only after confirming gateway
-capacity.
+window (default `5`, valid range `1`–`5`). Bale, Rubika, and Splus have independent
+`BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY`,
+and `SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY` settings. Their default `1` preserves
+sequential provider submission; increase a provider window only after confirming
+its API capacity. All platforms retain `CAMPAIGN_MESSAGE_SEND_DELAY` between batch
+admissions. Candoo remains bounded by `CANDOO_SMS_MAX_REQUESTS_PER_SECOND`, which
+defaults to `20` (one request per 50 ms); adjust that separate vendor limit only
+after confirming gateway capacity.
 
 If you specifically need to remove the old container object first, stop and remove only that service container, then start it again through Compose with `.env.beta`:
 
