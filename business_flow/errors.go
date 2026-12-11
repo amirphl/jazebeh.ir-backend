@@ -50,6 +50,7 @@ var (
 	ErrCampaignUpdateNotAllowed                   = errors.New("campaign update not allowed")
 	ErrInsufficientCampaignCapacity               = errors.New("insufficient campaign capacity")
 	ErrCampaignTitleRequired                      = errors.New("campaign title is required")
+	ErrCampaignTitleDuplicate                     = errors.New("campaign title already exists in this bundle")
 	ErrCampaignContentRequired                    = errors.New("campaign content is required")
 	ErrCampaignLevel1Required                     = errors.New("campaign level 1 is required")
 	ErrCampaignLevel2sRequired                    = errors.New("at least one campaign level 2 is required")
@@ -96,6 +97,8 @@ var (
 	ErrSmartTargetingSortInvalid                  = errors.New("smart targeting sort field or direction is invalid")
 	ErrSmartTargetingScoreUnavailable             = errors.New("bundle persona fit score is unavailable")
 	ErrSmartTargetingSearchTooLong                = errors.New("smart targeting search must not exceed 200 characters")
+	ErrSelectedCampaignUUIDRequired               = errors.New("selected campaign UUID is required when used_in_campaign is true")
+	ErrCampaignBundleMismatch                     = errors.New("campaign does not belong to the requested bundle")
 	ErrSmartTargetingCountInvalid                 = errors.New("automatic selection count must be between 1 and 10000")
 	ErrSmartTargetingSampleSizeRequired           = errors.New("sample_size_per_tag is required for Smart Targeting Test campaigns")
 	ErrSmartTargetingSampleSizeInvalid            = errors.New("sample_size_per_tag must be a positive integer")
@@ -127,21 +130,27 @@ var (
 	ErrAgencyDiscountNotFound   = errors.New("agency discount not found")
 
 	// Payment callback errors
-	ErrCallbackRequestNil             = errors.New("callback request is nil")
-	ErrReservationNumberRequired      = errors.New("reservation number is required")
-	ErrReferenceNumberRequired        = errors.New("reference number is required")
-	ErrStatusRequired                 = errors.New("status is required")
-	ErrStateRequired                  = errors.New("state is required")
-	ErrPaymentRequestNotFound         = errors.New("payment request not found")
-	ErrPaymentRequestAlreadyProcessed = errors.New("payment request already processed")
-	ErrPaymentRequestExpired          = errors.New("payment request expired")
-	ErrTransactionNotFound            = errors.New("transaction not found")
-	ErrTransactionUUIDInvalid         = errors.New("transaction uuid is invalid")
-	ErrInvoiceIssueRequestRateLimited = errors.New("invoice issue request is rate limited")
-	ErrInvoiceIssueAlreadyAssigned    = errors.New("invoice is already assigned to transaction")
-	ErrInvoiceUUIDRequired            = errors.New("invoice uuid is required")
-	ErrInvoiceUUIDInvalid             = errors.New("invoice uuid is invalid")
-	ErrInvoiceUUIDMismatch            = errors.New("invoice uuid does not match existing value")
+	ErrCallbackRequestNil                   = errors.New("callback request is nil")
+	ErrReservationNumberRequired            = errors.New("reservation number is required")
+	ErrReferenceNumberRequired              = errors.New("reference number is required")
+	ErrStatusRequired                       = errors.New("status is required")
+	ErrStateRequired                        = errors.New("state is required")
+	ErrPaymentRequestNotFound               = errors.New("payment request not found")
+	ErrPaymentRequestAlreadyProcessed       = errors.New("payment request already processed")
+	ErrPaymentRequestExpired                = errors.New("payment request expired")
+	ErrTransactionNotFound                  = errors.New("transaction not found")
+	ErrTransactionUUIDInvalid               = errors.New("transaction uuid is invalid")
+	ErrInvoiceIssueRequestRateLimited       = errors.New("invoice issue request is rate limited")
+	ErrInvoiceIssueAlreadyAssigned          = errors.New("invoice is already assigned to transaction")
+	ErrInvoiceUUIDRequired                  = errors.New("invoice uuid is required")
+	ErrInvoiceUUIDInvalid                   = errors.New("invoice uuid is invalid")
+	ErrTransactionInvoiceAssociationInvalid = errors.New("stored invoice association is invalid")
+	ErrInvoiceUUIDMismatch                  = errors.New("invoice uuid does not match existing value")
+	ErrTransactionInvoiceNotFound           = errors.New("transaction invoice not found")
+	ErrTransactionInvoiceForbidden          = errors.New("transaction invoice belongs to another customer")
+	ErrTransactionInvoiceAlreadyExists      = errors.New("active transaction invoice already exists")
+	ErrTransactionExternalInvoiceExists     = errors.New("transaction already has an external invoice")
+	ErrTransactionInvoiceAmountOverflow     = errors.New("invoice amount overflows int64")
 
 	// Balance snapshot errors
 	ErrBalanceSnapshotNotFound = errors.New("balance snapshot not found")
@@ -180,11 +189,12 @@ var (
 	ErrBotInactive = errors.New("bot account is inactive")
 
 	// Line number related errors
-	ErrLineNumberValueRequired = errors.New("line number value is required")
-	ErrPriceFactorInvalid      = errors.New("price factor must be greater than zero")
-	ErrLineNumberAlreadyExists = errors.New("line number already exists")
-	ErrLineNumberNotFound      = errors.New("line number not found")
-	ErrLineNumberNotActive     = errors.New("line number is not active")
+	ErrLineNumberValueRequired    = errors.New("line number value is required")
+	ErrPriceFactorInvalid         = errors.New("price factor must be greater than zero")
+	ErrLineNumberAlreadyExists    = errors.New("line number already exists")
+	ErrLineNumberNotFound         = errors.New("line number not found")
+	ErrLineNumberNotActive        = errors.New("line number is not active")
+	ErrLineNumberUsageTypeInvalid = errors.New("line number usage type is invalid")
 
 	// Segment price factor errors
 	ErrLevel3Required                    = errors.New("level3 is required")
@@ -765,6 +775,10 @@ func IsLineNumberNotFound(err error) bool {
 
 func IsLineNumberNotActive(err error) bool {
 	return errors.Is(err, ErrLineNumberNotActive)
+}
+
+func IsLineNumberUsageTypeInvalid(err error) bool {
+	return errors.Is(err, ErrLineNumberUsageTypeInvalid)
 }
 
 func IsLevel3Required(err error) bool {

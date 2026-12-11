@@ -80,6 +80,9 @@ type Transaction struct {
 	UpdatedAt time.Time      `gorm:"not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
 	DeletedAt gorm.DeletedAt `gorm:"index"                              json:"deleted_at,omitempty"`
 
+	// TransactionInvoiceID is populated by admin and customer history projections.
+	TransactionInvoiceID *uint `gorm:"->;column:transaction_invoice_id;-:migration" json:"-"`
+
 	// Relationships
 	Wallet   Wallet   `gorm:"foreignKey:WalletID;constraint:OnDelete:CASCADE"   json:"wallet,omitempty"`
 	Customer Customer `gorm:"foreignKey:CustomerID;constraint:OnDelete:CASCADE" json:"customer,omitempty"`
@@ -135,5 +138,6 @@ type TransactionFilter struct {
 	Operation *string `json:"operation,omitempty"`
 
 	// campaign filter
-	CampaignID *uint `json:"campaign_id,omitempty"`
+	CampaignID  *uint  `json:"campaign_id,omitempty"`
+	CampaignIDs []uint `json:"campaign_ids,omitempty"`
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // CampaignRepositoryImpl implements the CampaignRepository interface
@@ -26,11 +25,21 @@ func NewCampaignRepository(db *gorm.DB) CampaignRepository {
 	}
 }
 
+// TitleExistsInBundle checks the same exact-title scope as the unique index.
+func (r *CampaignRepositoryImpl) TitleExistsInBundle(ctx context.Context, bundleID uint, title string, excludeID uint) (bool, error) {
+	var count int64
+	err := r.getDB(ctx).Model(&models.Campaign{}).
+		Where("bundle_id = ? AND spec->>'title' = ? AND id <> ?", bundleID, title, excludeID).
+		Count(&count).Error
+	return count > 0, err
+}
+
 // statisticsWithoutTrackingResults is the SELECT expression that returns all statistics
 // keys except "trackingResults", which can be very large and is excluded from read queries.
 const statisticsWithoutTrackingResults = "campaigns.id, campaigns.uuid, campaigns.customer_id, campaigns.hidden, campaigns.status, " +
 	"campaigns.created_at, campaigns.updated_at, campaigns.spec, campaigns.comment, " +
-	"(campaigns.statistics - 'trackingResults') AS statistics, campaigns.num_audience, " +
+	"(campaigns.statistics - 'trackingResults') AS statistics, campaigns.click_count, campaigns.click_rate, " +
+	"campaigns.num_audience, " +
 	"campaigns.bundle_id, campaigns.phase, campaigns.sample_size_per_tag, " +
 	"campaigns.smart_targeting_test_satisfied_tag_ids, campaigns.smart_targeting_test_sampling_input_hash, " +
 	"campaigns.smart_targeting_test_sampling_previewed_at, campaigns.smart_targeting_test_sampling_generation, " +
@@ -122,7 +131,7 @@ func (r *CampaignRepositoryImpl) ByCustomerIDAndBundleIDs(
 	db := r.getDB(ctx)
 	var campaigns []*models.Campaign
 	err := db.Model(&models.Campaign{}).
-		Select("id", "bundle_id", "phase", "statistics").
+		Select("id", "bundle_id", "phase", "statistics", "click_count").
 		Where("customer_id = ?", customerID).
 		Where("bundle_id IN ?", bundleIDs).
 		Find(&campaigns).Error
@@ -384,110 +393,10 @@ func ExcludeAutomatedClickTraffic(db *gorm.DB) *gorm.DB {
 	return db.Where(nonAutomatedClickTrafficSQL(""))
 }
 
-// // ClickCounts returns a map of campaign_id -> distinct short_link_click uids
-// func (r *CampaignRepositoryImpl) AggregateClickCountsByCampaignIDs(ctx context.Context, campaignIDs []uint) (map[uint]int64, error) {
-// 	out := make(map[uint]int64)
-// 	if len(campaignIDs) == 0 {
-// 		return out, nil
-// 	}
-// 	type row struct {
-// 		CampaignID uint
-// 		Clicks     int64
-// 	}
-// 	var rows []row
-// 	db := r.getDB(ctx)
-// 	if err := db.Table("short_link_clicks").
-// 		Select("campaign_id, COUNT(DISTINCT uid) AS clicks").
-// 		Where("campaign_id IN ?", campaignIDs).
-// 		Where("COALESCE(ip, '') !~ ?", "^(66\\.249\\.|74\\.125\\.)").
-// 		Where(`NOT (
-// 			COALESCE(user_agent, '') ~ 'Chrome'
-// 			AND COALESCE(user_agent, '') !~ '(Edg|OPR|Opera)'
-// 			AND (
-// 				COALESCE(user_agent, '') ~* 'X11; Linux|Linux'
-// 				AND COALESCE(user_agent, '') !~* 'Android|Windows NT|Mac OS X|Macintosh|iPhone|iPad|iPod'
-// 			)
-// 		)`).
-// 		Group("campaign_id").
-// 		Scan(&rows).Error; err != nil {
-// 		return nil, err
-// 	}
-// 	for _, r := range rows {
-// 		out[r.CampaignID] = r.Clicks
-// 	}
-// 	return out, nil
-// }
-
-// AggregateClickCountsByCampaignIDs returns a map of campaign_id -> distinct clicking audience count.
-func (r *CampaignRepositoryImpl) AggregateClickCountsByCampaignIDs(ctx context.Context, campaignIDs []uint) (map[uint]int64, error) {
-	out := make(map[uint]int64)
-	if len(campaignIDs) == 0 {
-		return out, nil
-	}
-	type row struct {
-		CampaignID uint
-		Clicks     int64
-	}
-	var rows []row
-	db := excludeAutomatedClickTraffic(r.getDB(ctx))
-	if err := db.Table("short_link_clicks").
-		Select("campaign_id, COUNT(DISTINCT uid) AS clicks").
-		Where("campaign_id IN ?", campaignIDs).
-		Group("campaign_id").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		out[r.CampaignID] = r.Clicks
-	}
-	return out, nil
-}
-
-// // AggregateClickCountsByCustomerIDs returns a map of customer_id -> distinct short_link_click uids.
-// func (r *CampaignRepositoryImpl) AggregateClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]int64, error) {
-// 	out := make(map[uint]int64)
-// 	if len(customerIDs) == 0 {
-// 		return out, nil
-// 	}
-
-// 	type row struct {
-// 		CustomerID uint
-// 		Clicks     int64
-// 	}
-// 	var rows []row
-// 	db := r.getDB(ctx)
-// 	if err := db.Table("short_link_clicks sc").
-// 		Select("c.customer_id, COUNT(DISTINCT sc.uid) AS clicks").
-// 		Joins("JOIN campaigns c ON c.id = sc.campaign_id").
-// 		Where("c.customer_id IN ?", customerIDs).
-// 		Where("COALESCE(sc.ip, '') !~ ?", "^(66\\.249\\.|74\\.125\\.)").
-// 		Where(`NOT (
-// 			COALESCE(sc.user_agent, '') ~ 'Chrome'
-// 			AND COALESCE(sc.user_agent, '') !~ '(Edg|OPR|Opera)'
-// 			AND (
-// 				COALESCE(sc.user_agent, '') ~* 'X11; Linux|Linux'
-// 				AND COALESCE(sc.user_agent, '') !~* 'Android|Windows NT|Mac OS X|Macintosh|iPhone|iPad|iPod'
-// 			)
-// 		)`).
-// 		Group("c.customer_id").
-// 		Scan(&rows).Error; err != nil {
-// 		return nil, err
-// 	}
-// 	for _, r := range rows {
-// 		out[r.CustomerID] = r.Clicks
-// 	}
-// 	return out, nil
-// }
-
-// AggregateClickCountsByCustomerIDs returns a map of customer_id -> sum of
-// per-campaign distinct clicking audience counts for the requested report
-// period. Bounding this aggregation prevents an admin report from scanning the
-// complete click history for every page.
-func (r *CampaignRepositoryImpl) AggregateClickCountsByCustomerIDs(
-	ctx context.Context,
-	customerIDs []uint,
-	startDate, endDate time.Time,
-) (map[uint]int64, error) {
+// ClickCountsByCustomerIDs returns lifetime (first-click-to-last-click) click
+// counts per customer, read from the materialized campaigns.click_count column
+// maintained by the ClickRateScheduler. It never scans short_link_clicks.
+func (r *CampaignRepositoryImpl) ClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]int64, error) {
 	out := make(map[uint]int64)
 	if len(customerIDs) == 0 {
 		return out, nil
@@ -498,20 +407,11 @@ func (r *CampaignRepositoryImpl) AggregateClickCountsByCustomerIDs(
 		Clicks     int64
 	}
 	var rows []row
-	db := r.getDB(ctx)
-	if err := db.Table("campaigns c").
-		Select("c.customer_id, COALESCE(SUM(campaign_clicks.clicks), 0) AS clicks").
-		Joins(fmt.Sprintf(`JOIN (
-			SELECT campaign_id, COUNT(DISTINCT uid) AS clicks
-			FROM short_link_clicks
-			WHERE campaign_id IS NOT NULL
-			  AND created_at >= ?
-			  AND created_at <= ?
-			  AND %s
-			GROUP BY campaign_id
-		) AS campaign_clicks ON campaign_clicks.campaign_id = c.id`, nonAutomatedClickTrafficSQL("")), startDate, endDate).
-		Where("c.customer_id IN ?", customerIDs).
-		Group("c.customer_id").
+	if err := r.getDB(ctx).
+		Table("campaigns").
+		Select("customer_id, COALESCE(SUM(click_count), 0) AS clicks").
+		Where("customer_id IN ?", customerIDs).
+		Group("customer_id").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -565,6 +465,16 @@ func (r *CampaignRepositoryImpl) ByFilter(
 	orderBy string,
 	limit, offset int,
 ) ([]*models.Campaign, error) {
+	return r.byFilter(ctx, filter, orderBy, limit, offset, true)
+}
+
+// ByFilterForDisplay loads only the relationships used by customer list responses.
+// Other callers retain the full customer preloads provided by ByFilter.
+func (r *CampaignRepositoryImpl) ByFilterForDisplay(ctx context.Context, filter models.CampaignFilter, orderBy string, limit, offset int) ([]*models.Campaign, error) {
+	return r.byFilter(ctx, filter, orderBy, limit, offset, false)
+}
+
+func (r *CampaignRepositoryImpl) byFilter(ctx context.Context, filter models.CampaignFilter, orderBy string, limit, offset int, includeCustomer bool) ([]*models.Campaign, error) {
 	db := r.getDB(ctx)
 
 	var campaigns []*models.Campaign
@@ -585,10 +495,12 @@ func (r *CampaignRepositoryImpl) ByFilter(
 
 	// Preload relationships and exclude trackingResults from statistics
 	query = query.Select(statisticsWithoutTrackingResults).
-		Preload("Customer").
-		Preload("Customer.AccountType").
-		Preload("Customer.ReferrerAgency").
 		Preload("Bundle")
+	if includeCustomer {
+		query = query.Preload("Customer").
+			Preload("Customer.AccountType").
+			Preload("Customer.ReferrerAgency")
+	}
 
 	err := query.Find(&campaigns).Error
 	if err != nil {
@@ -615,11 +527,11 @@ const scheduleAtOrderExpr = `yamata_try_timestamptz(campaigns.spec->>'schedule_a
 func (r *CampaignRepositoryImpl) applyOrder(query *gorm.DB, orderBy string) *gorm.DB {
 	switch strings.TrimSpace(orderBy) {
 	case "default_schedule_at":
-		return query.Order(scheduleAtSecondaryOrder)
+		return query.Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 	case "oldest":
-		return query.Order("campaigns.updated_at ASC").Order(scheduleAtSecondaryOrder)
+		return query.Order("campaigns.updated_at ASC").Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 	case "newest":
-		return query.Order("campaigns.updated_at DESC").Order(scheduleAtSecondaryOrder)
+		return query.Order("campaigns.updated_at DESC").Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 	case "schedule_at_asc":
 		return query.Order(scheduleAtOrderExpr + " ASC NULLS LAST").Order("campaigns.id ASC")
 	case "schedule_at_desc":
@@ -630,14 +542,14 @@ func (r *CampaignRepositoryImpl) applyOrder(query *gorm.DB, orderBy string) *gor
 				WHEN 'test' THEN 0
 				WHEN 'execution' THEN 1
 				ELSE 2
-			END ASC`).Order(scheduleAtSecondaryOrder)
+			END ASC`).Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 	case "phase_execution_first":
 		return query.Order(`
 			CASE campaigns.phase
 				WHEN 'execution' THEN 0
 				WHEN 'test' THEN 1
 				ELSE 2
-			END ASC`).Order(scheduleAtSecondaryOrder)
+			END ASC`).Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 	case "highest_click_rate":
 		return r.withClickRateOrdering(query, true)
 	case "lowest_click_rate":
@@ -654,25 +566,10 @@ func (r *CampaignRepositoryImpl) withClickRateOrdering(query *gorm.DB, descendin
 		direction = "DESC"
 		nulls = "NULLS LAST"
 	}
-
-	query = query.Joins(fmt.Sprintf(`LEFT JOIN (
-		SELECT campaign_id, COUNT(DISTINCT uid) AS clicks
-		FROM short_link_clicks
-		WHERE campaign_id IS NOT NULL
-		  AND %s
-		GROUP BY campaign_id
-	) AS campaign_click_rates ON campaign_click_rates.campaign_id = campaigns.id`, nonAutomatedClickTrafficSQL("")))
-
-	clickRateExpr := `CASE
-		WHEN COALESCE(NULLIF(campaigns.statistics->>'aggregatedTotalSent', '')::double precision, 0) > 0
-		THEN COALESCE(campaign_click_rates.clicks, 0)::double precision /
-			COALESCE(NULLIF(campaigns.statistics->>'aggregatedTotalSent', '')::double precision, 0)
-		ELSE NULL
-	END`
-
-	return query.Order(clause.Expr{
-		SQL: fmt.Sprintf("%s %s", clickRateExpr, direction+" "+nulls),
-	}).Order(scheduleAtSecondaryOrder)
+	// Click rates are materialized by the ClickRateScheduler; the sort reads the
+	// generated campaigns.click_rate column instead of scanning short_link_clicks.
+	return query.Order(fmt.Sprintf("campaigns.click_rate %s %s", direction, nulls)).
+		Order(scheduleAtSecondaryOrder).Order("campaigns.id ASC")
 }
 
 // Count returns the number of campaigns matching the filter

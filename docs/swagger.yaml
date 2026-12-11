@@ -14,6 +14,8 @@ definitions:
         type: string
       price_factor:
         type: number
+      usage_type:
+        type: string
     type: object
   dto.AdminACLChangeDecision:
     properties:
@@ -172,7 +174,6 @@ definitions:
         maxLength: 1000
         type: string
       amount_with_tax:
-        maximum: 1000000000
         minimum: 1000
         type: integer
       customer_id:
@@ -224,6 +225,16 @@ definitions:
         enum:
         - payamsms
         - candoo
+        type: string
+      smart_targeting_color_selection:
+        enum:
+        - black
+        - white-then-pink
+        type: string
+      usage_type:
+        enum:
+        - advertising
+        - own_users
         type: string
     required:
     - line_number
@@ -496,12 +507,18 @@ definitions:
     type: object
   dto.AdminCustomersSharesResponse:
     properties:
+      has_more:
+        type: boolean
       items:
         items:
           $ref: '#/definitions/dto.AdminCustomersSharesItem'
         type: array
       message:
         type: string
+      page:
+        type: integer
+      page_size:
+        type: integer
       sum_agency_share_with_tax:
         type: integer
       sum_system_share:
@@ -527,6 +544,17 @@ definitions:
         type: string
       uuid:
         example: f47ac10b-58cc-4372-a567-0e02b2c3d479
+        type: string
+    type: object
+  dto.AdminDetachInvoiceResponse:
+    properties:
+      customer_invoice_uuid:
+        type: string
+      detached:
+        type: boolean
+      invoice_type:
+        type: string
+      transaction_uuid:
         type: string
     type: object
   dto.AdminDownloadShortLinksByScenarioNameRegexRequest:
@@ -676,7 +704,11 @@ definitions:
         type: integer
       provider:
         type: string
+      smart_targeting_color_selection:
+        type: string
       updated_at:
+        type: string
+      usage_type:
         type: string
       uuid:
         type: string
@@ -854,7 +886,6 @@ definitions:
   dto.AdminPreviewWalletChargeImpactRequest:
     properties:
       amount_with_tax:
-        maximum: 1000000000
         minimum: 1000
         type: integer
       customer_id:
@@ -993,6 +1024,19 @@ definitions:
       total_rows:
         type: integer
     type: object
+  dto.AdminTokenResponse:
+    properties:
+      access_token:
+        type: string
+      admin:
+        $ref: '#/definitions/dto.AdminDTO'
+      expires_in:
+        type: integer
+      refresh_token:
+        type: string
+      token_type:
+        type: string
+    type: object
   dto.AdminTransactionCustomerInfo:
     properties:
       account_type:
@@ -1061,6 +1105,8 @@ definitions:
         type: string
       status:
         type: string
+      transaction_invoice_id:
+        type: integer
       uuid:
         type: string
     type: object
@@ -1095,6 +1141,16 @@ definitions:
         enum:
         - payamsms
         - candoo
+        type: string
+      smart_targeting_color_selection:
+        enum:
+        - black
+        - white-then-pink
+        type: string
+      usage_type:
+        enum:
+        - advertising
+        - own_users
         type: string
     required:
     - id
@@ -1824,8 +1880,7 @@ definitions:
   dto.ChargeWalletRequest:
     properties:
       amount:
-        description: Amount in Tomans (minimum 1000, maximum 1000000000)
-        maximum: 1000000000
+        description: Amount including tax in tomans
         minimum: 1000
         type: integer
       lang:
@@ -2185,6 +2240,19 @@ definitions:
       uuid:
         type: string
     type: object
+  dto.CustomerTokenResponse:
+    properties:
+      access_token:
+        type: string
+      customer:
+        $ref: '#/definitions/dto.AuthCustomerDTO'
+      expires_in:
+        type: integer
+      refresh_token:
+        type: string
+      token_type:
+        type: string
+    type: object
   dto.DepositInfoDTO:
     properties:
       amount_coin:
@@ -2223,6 +2291,8 @@ definitions:
       file_size:
         type: integer
       lang:
+        type: string
+      note:
         type: string
       preview_base64:
         type: string
@@ -2725,6 +2795,21 @@ definitions:
       total_pages:
         type: integer
     type: object
+  dto.PasswordResetTokenResponse:
+    properties:
+      access_token:
+        type: string
+      customer:
+        $ref: '#/definitions/dto.AuthCustomerDTO'
+      expires_in:
+        type: integer
+      password_changed_at:
+        type: string
+      refresh_token:
+        type: string
+      token_type:
+        type: string
+    type: object
   dto.PhoneWithAdLink:
     properties:
       ad_link:
@@ -3077,6 +3162,12 @@ definitions:
     type: object
   dto.SmartTargetingTagItem:
     properties:
+      attributed_audience_count:
+        description: |-
+          AttributedAudienceCount counts persisted scheduler attributions for the
+          campaign, bundle, and tag across Test and Execution records. It remains
+          zero for selected tags that have not yet been attributed.
+        type: integer
       bundle_persona_fit_score:
         type: number
       click_count:
@@ -3087,6 +3178,8 @@ definitions:
         type: integer
       fit_level:
         type: string
+      overall_action_count:
+        type: integer
       overall_avg_atr:
         type: number
       overall_avg_ctr:
@@ -3094,14 +3187,20 @@ definitions:
           OverallAvgCTR is Bundle-scoped across attributable Test and Execution
           Campaigns and remains null when no attributed audience has been delivered.
         type: number
+      overall_eligible_delivered_count:
+        type: integer
       relation_type:
         type: string
       selected:
+        description: |-
+          Selected reports saved membership in the campaign supplying the current
+          list context and is false when that context is absent.
         type: boolean
       selected_count:
         description: |-
-          Campaign-specific fields are populated only by the campaign-scoped tag
-          endpoint and remain null before a report has been prepared.
+          Campaign-specific report fields are populated by the campaign-scoped tag
+          endpoint. They remain null before that Campaign's report has been
+          prepared.
         type: integer
       sent_count:
         type: integer
@@ -3113,8 +3212,12 @@ definitions:
         type: string
       tag_id:
         type: integer
+      test_action_count:
+        type: integer
       test_campaign_ctr:
         type: number
+      test_eligible_delivered_count:
+        type: integer
       test_phase_avg_atr:
         description: ATR values use the same Bundle scope as CTR.
         type: number
@@ -3123,6 +3226,13 @@ definitions:
           TestPhaseAvgCTR is the weighted Bundle/tag Test CTR. It is null when the
           materialized denominator is zero or no Test report exists.
         type: number
+      total_overall_click_count:
+        type: integer
+      total_overall_delivered_count:
+        type: integer
+      total_overall_selected_count:
+        description: raw counts
+        type: integer
       total_test_click_count:
         type: integer
       total_test_delivered_count:
@@ -3136,6 +3246,11 @@ definitions:
           UsedInBundle reports whether the scheduler has actually attributed this
           tag to at least one audience in a running, interrupted, executed, or
           expired campaign for this bundle. Both Test and Execution phases count.
+        type: boolean
+      used_in_campaign:
+        description: |-
+          UsedInCampaign matches Selected: both derive from saved selection
+          membership. It does not imply scheduler attribution.
         type: boolean
     type: object
   dto.SmartTargetingTestSamplingCalculationResponse:
@@ -3211,7 +3326,6 @@ definitions:
   dto.SubmitDepositReceiptRequest:
     properties:
       amount:
-        maximum: 1000000000
         minimum: 1000
         type: integer
       content_type:
@@ -3234,6 +3348,9 @@ definitions:
         enum:
         - FA
         - EN
+        type: string
+      note:
+        maxLength: 2000
         type: string
     required:
     - amount
@@ -3350,6 +3467,9 @@ definitions:
       status:
         description: Transaction status
         type: string
+      transaction_invoice_id:
+        description: Active structured invoice discovery hint
+        type: integer
       uuid:
         description: Transaction UUID
         type: string
@@ -3386,6 +3506,205 @@ definitions:
         allOf:
         - $ref: '#/definitions/dto.TransactionHistoryPaginationInfo'
         description: Pagination information
+    type: object
+  dto.TransactionInvoiceCreateSwagger:
+    properties:
+      account_holder:
+        type: string
+      account_number:
+        type: string
+      bank_name:
+        type: string
+      buyer_address:
+        type: string
+      buyer_name:
+        type: string
+      buyer_national_id:
+        type: string
+      buyer_phone:
+        type: string
+      buyer_postal_code:
+        type: string
+      charges:
+        type: integer
+      iban:
+        type: string
+      invoice_date:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/dto.TransactionInvoiceItemRequest'
+        type: array
+      payable_total:
+        type: integer
+      seller_address:
+        type: string
+      seller_name:
+        type: string
+      seller_national_id:
+        type: string
+      seller_postal_code:
+        type: string
+      seller_registration_number:
+        type: string
+      seller_website:
+        type: string
+      service_subtotal:
+        description: ServiceSubtotal is accepted for compatibility but calculated
+          by the server.
+        type: integer
+      tax:
+        type: integer
+      transaction_uuid:
+        type: string
+    required:
+    - transaction_uuid
+    type: object
+  dto.TransactionInvoiceItemRequest:
+    properties:
+      description:
+        type: string
+      discount_amount:
+        type: integer
+      quantity:
+        type: string
+      service_code:
+        type: string
+      total:
+        type: integer
+      unit:
+        type: string
+      unit_price:
+        type: integer
+    type: object
+  dto.TransactionInvoiceItemResponse:
+    properties:
+      description:
+        type: string
+      discount_amount:
+        type: integer
+      id:
+        type: integer
+      line_total:
+        type: integer
+      position:
+        type: integer
+      quantity:
+        type: string
+      service_code:
+        type: string
+      total:
+        type: integer
+      unit:
+        type: string
+      unit_price:
+        type: integer
+    type: object
+  dto.TransactionInvoiceResponse:
+    properties:
+      account_holder:
+        type: string
+      account_number:
+        type: string
+      bank_name:
+        type: string
+      buyer_address:
+        type: string
+      buyer_name:
+        type: string
+      buyer_national_id:
+        type: string
+      buyer_phone:
+        type: string
+      buyer_postal_code:
+        type: string
+      charges:
+        type: integer
+      created_at:
+        type: string
+      iban:
+        type: string
+      id:
+        type: integer
+      invoice_date:
+        type: string
+      invoice_number:
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/dto.TransactionInvoiceItemResponse'
+        type: array
+      payable_total:
+        type: integer
+      seller_address:
+        type: string
+      seller_name:
+        type: string
+      seller_national_id:
+        type: string
+      seller_postal_code:
+        type: string
+      seller_registration_number:
+        type: string
+      seller_website:
+        type: string
+      service_subtotal:
+        type: integer
+      tax:
+        type: integer
+      transaction_uuid:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  dto.TransactionInvoiceUpdateSwagger:
+    properties:
+      account_holder:
+        type: string
+      account_number:
+        type: string
+      bank_name:
+        type: string
+      buyer_address:
+        type: string
+      buyer_name:
+        type: string
+      buyer_national_id:
+        type: string
+      buyer_phone:
+        type: string
+      buyer_postal_code:
+        type: string
+      charges:
+        type: integer
+      iban:
+        type: string
+      invoice_date:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/dto.TransactionInvoiceItemRequest'
+        type: array
+      payable_total:
+        type: integer
+      seller_address:
+        type: string
+      seller_name:
+        type: string
+      seller_national_id:
+        type: string
+      seller_postal_code:
+        type: string
+      seller_registration_number:
+        type: string
+      seller_website:
+        type: string
+      service_subtotal:
+        description: ServiceSubtotal is accepted for compatibility but calculated
+          by the server.
+        type: integer
+      tax:
+        type: integer
     type: object
   dto.UnhideCampaignsRequest:
     properties:
@@ -3786,18 +4105,7 @@ paths:
             - $ref: '#/definitions/dto.APIResponse'
             - properties:
                 data:
-                  properties:
-                    access_token:
-                      type: string
-                    admin:
-                      $ref: '#/definitions/dto.AdminDTO'
-                    expires_in:
-                      type: integer
-                    refresh_token:
-                      type: string
-                    token_type:
-                      type: string
-                  type: object
+                  $ref: '#/definitions/dto.AdminTokenResponse'
               type: object
         "400":
           description: Invalid request body
@@ -3962,9 +4270,7 @@ paths:
       consumes:
       - application/json
       description: Cancel an approved campaign by admin and refund consumed budget
-        to customer. Approved campaigns still require at least 2 minutes before schedule_at;
-        a waiting-for-approval campaign that already missed schedule_at may also be
-        cancelled.
+        to customer. Approved campaigns still require at least 2
       parameters:
       - description: Cancellation payload
         in: body
@@ -4108,8 +4414,7 @@ paths:
       consumes:
       - application/json
       description: Admin reschedules an eligible campaign; schedule_at must be UTC
-        and its Tehran-local time must be between 08:00 and 21:00. A waiting-for-approval
-        campaign whose deadline was missed may still be rescheduled.
+        and its Tehran-local time must be between 08:00 and 21:00. A
       parameters:
       - description: Reschedule payload
         in: body
@@ -4284,14 +4589,24 @@ paths:
   /api/v1/admin/customer-management/shares:
     get:
       parameters:
-      - description: Filter created_at >= start_date (RFC3339)
+      - description: Report period start (RFC3339; maximum period is 31 days)
         in: query
         name: start_date
+        required: true
         type: string
-      - description: Filter created_at <= end_date (RFC3339)
+      - description: Report period end (RFC3339)
         in: query
         name: end_date
+        required: true
         type: string
+      - description: Page number (default 1)
+        in: query
+        name: page
+        type: integer
+      - description: Rows per page (default 50, maximum 100)
+        in: query
+        name: page_size
+        type: integer
       produces:
       - application/json
       responses:
@@ -4346,9 +4661,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Create a line number with name (optional), unique value, price
-        factor, priority (optional), and is_active (optional). If the line number
-        already exists, its mutable fields are updated.
+      description: |-
+        Create a line number or update an existing line's mutable fields.
+        usage_type is advertising or own_users; new lines default to own_users for candoo and advertising for other providers, and existing lines preserve it when omitted.
+        smart_targeting_color_selection is black or white-then-pink; it defaults to white-then-pink for new lines and is preserved on existing lines when omitted. It applies only to Smart Targeting.
       parameters:
       - description: Create line number payload
         in: body
@@ -4568,7 +4884,6 @@ paths:
       consumes:
       - multipart/form-data
       description: Upload an image, video, excel, or pdf file for a customer (jpg/jpeg/png/gif/webp/mp4/mov/webm/mkv/xlsx/xls/xlsm/pdf,
-        <=100MB)
       parameters:
       - description: Customer ID
         in: formData
@@ -4703,7 +5018,8 @@ paths:
       - Payments Admin
   /api/v1/admin/payments/deposit-receipts:
     get:
-      description: Lists deposit receipts with optional filters and previews.
+      description: Lists deposit receipts with optional filters, previews, and note
+        (including an empty note).
       parameters:
       - description: Receipt status (pending|approved|rejected)
         in: query
@@ -4839,11 +5155,148 @@ paths:
       summary: Admin update deposit receipt status
       tags:
       - Payments Admin
+  /api/v1/admin/payments/transaction-invoices:
+    post:
+      consumes:
+      - application/json
+      description: Creates an editable invoice for a transaction UUID. Dates use Jalali
+        YYYY-MM-DD; amounts are whole tomans. Line totals and service subtotal are
+        calculated by the server; submitted values are ignored. Line total is editable
+        total minus discount; omitted tax defaults to 10 percent of subtotal. Explicit
+        totals override calculations. An active or external invoice causes a conflict.
+      parameters:
+      - description: Invoice content
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.TransactionInvoiceCreateSwagger'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.TransactionInvoiceResponse'
+              type: object
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "404":
+          description: Transaction not found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "409":
+          description: Invoice conflict
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      summary: Create transaction invoice
+      tags:
+      - Payments Admin
+  /api/v1/admin/payments/transaction-invoices/{transaction_uuid}:
+    delete:
+      description: Soft-deletes the active invoice, permitting a replacement invoice
+        or external link.
+      parameters:
+      - description: Transaction UUID
+        in: path
+        name: transaction_uuid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "404":
+          description: Transaction or invoice not found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      summary: Delete transaction invoice
+      tags:
+      - Payments Admin
+    get:
+      description: Returns the active invoice; deleted invoices are hidden. Amounts
+        are in tomans and dates use Jalali YYYY-MM-DD.
+      parameters:
+      - description: Transaction UUID
+        in: path
+        name: transaction_uuid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.TransactionInvoiceResponse'
+              type: object
+        "404":
+          description: Transaction or invoice not found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      summary: Get transaction invoice
+      tags:
+      - Payments Admin
+    put:
+      consumes:
+      - application/json
+      description: Omitted fields are preserved; null clears a field. An items array
+        replaces existing items in order. Submitted line totals and service subtotal
+        are ignored; line totals and subtotal are recalculated from items, while default
+        tax and payable recalculate when dependencies change unless explicitly supplied.
+        Invoice number and transaction association are immutable.
+      parameters:
+      - description: Transaction UUID
+        in: path
+        name: transaction_uuid
+        required: true
+        type: string
+      - description: Invoice content
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.TransactionInvoiceUpdateSwagger'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.TransactionInvoiceResponse'
+              type: object
+        "400":
+          description: Invalid input or immutable field
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "404":
+          description: Transaction or invoice not found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      summary: Update transaction invoice
+      tags:
+      - Payments Admin
   /api/v1/admin/payments/transactions:
     get:
       description: Lists filtered transactions where source=payment_callback_increase_customer_free_plus_credit
-        and operation=increase_customer_free_plus_credit, including full customer
-        details per transaction.
+        and
       parameters:
       - description: Page number (default 1)
         in: query
@@ -4897,6 +5350,53 @@ paths:
           schema:
             $ref: '#/definitions/dto.APIResponse'
       summary: Admin list transactions
+      tags:
+      - Payments Admin
+  /api/v1/admin/payments/transactions/{transaction_uuid}/invoice:
+    delete:
+      parameters:
+      - description: Transaction UUID
+        in: path
+        name: transaction_uuid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.AdminDetachInvoiceResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      summary: Detach uploaded invoice from transaction
       tags:
       - Payments Admin
   /api/v1/admin/payments/transactions/invoice:
@@ -5446,7 +5946,7 @@ paths:
       - multipart/form-data
       - application/json
       description: Admin creates a response to an existing ticket; new ticket shares
-        correlation ID with the original. Supports multipart or JSON.
+        correlation ID with the original. Supports multipart or
       parameters:
       - description: Original ticket ID
         in: formData
@@ -5564,18 +6064,7 @@ paths:
             - $ref: '#/definitions/dto.APIResponse'
             - properties:
                 data:
-                  properties:
-                    access_token:
-                      type: string
-                    customer:
-                      $ref: '#/definitions/dto.AuthCustomerDTO'
-                    expires_in:
-                      type: integer
-                    refresh_token:
-                      type: string
-                    token_type:
-                      type: string
-                  type: object
+                  $ref: '#/definitions/dto.CustomerTokenResponse'
               type: object
         "400":
           description: Invalid credentials
@@ -5701,20 +6190,7 @@ paths:
             - $ref: '#/definitions/dto.APIResponse'
             - properties:
                 data:
-                  properties:
-                    access_token:
-                      type: string
-                    customer:
-                      $ref: '#/definitions/dto.AuthCustomerDTO'
-                    expires_in:
-                      type: integer
-                    password_changed_at:
-                      type: string
-                    refresh_token:
-                      type: string
-                    token_type:
-                      type: string
-                  type: object
+                  $ref: '#/definitions/dto.PasswordResetTokenResponse'
               type: object
         "400":
           description: Invalid request or OTP
@@ -5736,8 +6212,7 @@ paths:
       consumes:
       - application/json
       description: Register a new user account with mobile verification. National
-        ID is required for individual, independent_company, and marketing_agency account
-        types.
+        ID is required for individual, independent_company, and
       parameters:
       - description: User registration data
         in: body
@@ -5794,18 +6269,7 @@ paths:
             - $ref: '#/definitions/dto.APIResponse'
             - properties:
                 data:
-                  properties:
-                    access_token:
-                      type: string
-                    customer:
-                      $ref: '#/definitions/dto.AuthCustomerDTO'
-                    expires_in:
-                      type: integer
-                    refresh_token:
-                      type: string
-                    token_type:
-                      type: string
-                  type: object
+                  $ref: '#/definitions/dto.CustomerTokenResponse'
               type: object
         "400":
           description: Invalid OTP or request
@@ -6269,14 +6733,7 @@ paths:
   /api/v1/bundles/{id}/smart-targeting/tags:
     get:
       description: Returns a page of tags for an owned bundle before a campaign exists,
-        including whether each tag was scheduler-used in an operational campaign of
-        the bundle, materialized Bundle/tag Test totals and CTR, plus Bundle/tag overall
-        CTR. A tag is scheduler-used only when an audience attribution exists for
-        a running, interrupted, executed, or expired campaign; both Test and Execution
-        phases count. When current score rows exist, their tag and score snapshots
-        are authoritative; otherwise the endpoint falls back to active live tags with
-        null evaluation fields. selected_tag_ids and the selection summary are empty;
-        submit chosen IDs with campaign creation.
+        including whether each tag was scheduler-used in an
       parameters:
       - description: Owned bundle ID
         in: path
@@ -6284,6 +6741,17 @@ paths:
         name: id
         required: true
         type: integer
+      - description: Owned campaign UUID that scopes selection state, attribution
+          counts, and the used_in_campaign filter
+        format: uuid
+        in: query
+        name: selected_campaign_uuid
+        type: string
+      - description: Return only tags saved in the selected campaign's selection;
+          requires selected_campaign_uuid
+        in: query
+        name: used_in_campaign
+        type: boolean
       - description: Case-insensitive tag name or display-title search (maximum 200
           characters)
         in: query
@@ -6296,11 +6764,6 @@ paths:
         type: integer
       - description: Sort field. bundle_persona_fit_score requires a completed bundle
           evaluation.
-        enum:
-        - tag_capacity
-        - bundle_persona_fit_score
-        - test_phase_avg_ctr
-        - overall_avg_ctr
         in: query
         name: sort_by
         type: string
@@ -6335,7 +6798,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: Available tag page
+          description: Tag page and selection state for the optional campaign
           schema:
             allOf:
             - $ref: '#/definitions/dto.APIResponse'
@@ -6344,8 +6807,9 @@ paths:
                   $ref: '#/definitions/dto.ListSmartTargetingTagsResponse'
               type: object
         "400":
-          description: Invalid bundle ID, capacity, pagination, search, or sort; persona
-            score unavailable
+          description: Invalid bundle ID, campaign UUID, used_in_campaign, capacity,
+            pagination, search, or sort; campaign from another bundle; persona score
+            unavailable
           schema:
             $ref: '#/definitions/dto.APIResponse'
         "401":
@@ -6353,15 +6817,15 @@ paths:
           schema:
             $ref: '#/definitions/dto.APIResponse'
         "403":
-          description: Bundle belongs to another customer
+          description: Bundle or selected campaign belongs to another customer
           schema:
             $ref: '#/definitions/dto.APIResponse'
         "404":
-          description: Bundle not found
+          description: Bundle or selected campaign not found
           schema:
             $ref: '#/definitions/dto.APIResponse'
         "500":
-          description: Tag or evaluation lookup failed
+          description: Tag, evaluation, or selection lookup failed
           schema:
             $ref: '#/definitions/dto.APIResponse'
       security:
@@ -6540,7 +7004,16 @@ paths:
         required: true
         type: integer
       - default: newest
-        description: Order by (newest|oldest|phase_test_first|phase_execution_first|highest_click_rate|lowest_click_rate|schedule_at_asc|schedule_at_desc)
+        description: Campaign ordering
+        enum:
+        - newest
+        - oldest
+        - phase_test_first
+        - phase_execution_first
+        - highest_click_rate
+        - lowest_click_rate
+        - schedule_at_asc
+        - schedule_at_desc
         in: query
         name: orderby
         type: string
@@ -6548,7 +7021,7 @@ paths:
         in: query
         name: title
         type: string
-      - description: Filter by status (initiated|in-progress|waiting-for-approval|approved|rejected|running|executed|expired|cancelled|cancelled-by-admin)
+      - description: Filter by campaign status
         in: query
         name: status
         type: string
@@ -6914,8 +7387,8 @@ paths:
         name: uuid
         required: true
         type: string
-      - description: Score-class selection; omitted reuses the campaign selection,
-          with an empty campaign selection meaning A, B, and C
+      - description: Score classes; omitted uses campaign selection, or A/B/C when
+          empty
         in: body
         name: request
         schema:
@@ -6972,8 +7445,7 @@ paths:
   /api/v1/campaigns/{uuid}/smart-targeting/execution-audience-calculations:
     get:
       description: Retrieves the current execution-audience calculation for an owned
-        Smart Targeting Execution campaign. A ready calculation is finalizable only
-        when is_current is true and recalculation_required is false.
+        Smart Targeting Execution campaign. A ready calculation is
       parameters:
       - description: Owned Smart Targeting Execution campaign UUID
         format: uuid
@@ -6985,7 +7457,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: Current execution audience calculation retrieved successfully
+          description: Current execution audience calculation
           schema:
             allOf:
             - $ref: '#/definitions/dto.APIResponse'
@@ -7020,8 +7492,7 @@ paths:
       - Campaigns
     post:
       description: Queues an asynchronous, non-reserving audience selection for an
-        editable Smart Targeting Execution campaign. Finalization must provide the
-        returned calculation ID after its status becomes ready and current.
+        editable Smart Targeting Execution campaign. Finalization
       parameters:
       - description: Owned Smart Targeting Execution campaign UUID
         format: uuid
@@ -7033,7 +7504,7 @@ paths:
       - application/json
       responses:
         "202":
-          description: Execution audience calculation requested successfully
+          description: Execution audience calculation requested
           schema:
             allOf:
             - $ref: '#/definitions/dto.APIResponse'
@@ -7069,8 +7540,7 @@ paths:
   /api/v1/campaigns/{uuid}/smart-targeting/execution-audience-calculations/{calculation_id}:
     get:
       description: Retrieves an owned execution-audience calculation by ID. A calculation
-        can be finalized only when status is ready, is_current is true, and recalculation_required
-        is false.
+        can be finalized only when status is ready,
       parameters:
       - description: Owned Smart Targeting Execution campaign UUID
         format: uuid
@@ -7088,7 +7558,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: Execution audience calculation retrieved successfully
+          description: Execution audience calculation retrieved
           schema:
             allOf:
             - $ref: '#/definitions/dto.APIResponse'
@@ -7124,7 +7594,7 @@ paths:
   /api/v1/campaigns/{uuid}/smart-targeting/selection:
     get:
       description: Returns every selected tag ID and the raw-capacity summary for
-        an owned campaign. The result is independent of tag-table pagination.
+        an owned campaign. The result is independent of tag-table
       parameters:
       - description: Owned campaign UUID
         format: uuid
@@ -7173,9 +7643,7 @@ paths:
       consumes:
       - application/json
       description: Atomically replaces the complete selected-tag set for an editable
-        Smart Targeting campaign. All IDs must be unique and available in the bundle's
-        current score snapshot, or in active live tags when no score rows exist; at
-        least one ID is required.
+        Smart Targeting campaign. All IDs must be unique and
       parameters:
       - description: Owned campaign UUID
         format: uuid
@@ -7231,8 +7699,7 @@ paths:
       consumes:
       - application/json
       description: Selects up to count available tags from the complete normalized
-        snapshot-first search and sort order—not only the visible page—and atomically
-        replaces the campaign's complete selection.
+        snapshot-first search and sort order—not only the visible
       parameters:
       - description: Owned campaign UUID
         format: uuid
@@ -7287,17 +7754,7 @@ paths:
   /api/v1/campaigns/{uuid}/smart-targeting/tags:
     get:
       description: Returns a page of tags for an owned campaign, each row's selected
-        state, whether the tag was scheduler-used in an operational campaign of the
-        bundle, materialized Bundle/tag Test CTR and overall CTR, nullable per-Campaign
-        Test totals and CTR, the complete selected_tag_ids set across all pages, and
-        the complete selection capacity summary. A tag is scheduler-used only when
-        an audience attribution exists for a running, interrupted, executed, or expired
-        campaign; both Test and Execution phases count. Execution Campaigns default
-        to Test CTR descending, then persona-fit score descending, then database order.
-        When the bundle has current score rows, tag names, display titles, personas,
-        capacities, fit scores, and score explanations come from that completed evaluation
-        snapshot. Otherwise active live tags are returned and evaluation fields are
-        null.
+        state, whether the tag was scheduler-used in an
       parameters:
       - description: Owned campaign UUID
         format: uuid
@@ -7317,11 +7774,6 @@ paths:
         type: integer
       - description: Sort field. bundle_persona_fit_score requires a completed bundle
           evaluation.
-        enum:
-        - tag_capacity
-        - bundle_persona_fit_score
-        - test_phase_avg_ctr
-        - overall_avg_ctr
         in: query
         name: sort_by
         type: string
@@ -7539,12 +7991,7 @@ paths:
       consumes:
       - application/json
       description: Export one Excel worksheet containing every unique audience UID,
-        click result, and current Bundle action membership for selected campaigns
-        owned by the authenticated customer. This synchronous compatibility endpoint
-        supports at most 250,000 rows. For larger reports, create an asynchronous
-        job at POST /api/v1/campaigns/audience-click-report/jobs, poll its status,
-        then download the completed XLSX. Delivery status is unavailable in the stored
-        audience mapping and is reported as unknown.
+        click result, and current Bundle action membership for
       parameters:
       - description: Campaign IDs to export
         in: body
@@ -7587,7 +8034,7 @@ paths:
       consumes:
       - application/json
       description: Queues a large audience report. Poll the returned job and download
-        it after completion; completed files expire after 24 hours.
+        it after completion; completed files expire after 24
       parameters:
       - description: Campaign IDs to export
         in: body
@@ -8129,6 +8576,8 @@ paths:
       - Health
   /api/v1/line-numbers/active:
     get:
+      description: Returns each active line's usage_type (advertising or own_users)
+        and price factor.
       produces:
       - application/json
       responses:
@@ -8347,7 +8796,8 @@ paths:
       - Payments
   /api/v1/payments/deposit-receipts:
     get:
-      description: Returns the user's submitted deposit receipts with status and metadata.
+      description: Returns the user's submitted deposit receipts with status, metadata,
+        and note (including an empty note).
       parameters:
       - description: Language filter (FA or EN)
         in: query
@@ -8383,8 +8833,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Upload a bank deposit receipt file (base64) for finance review;
-        balance is credited only after approval.
+      description: Upload a bank deposit receipt file (base64) for finance review
+        with an optional note of up to 2,000 Unicode characters; balance is credited
+        only after approval.
       parameters:
       - description: Deposit receipt payload
         in: body
@@ -8666,6 +9117,49 @@ paths:
           schema:
             $ref: '#/definitions/dto.APIResponse'
       summary: Preview proforma invoice by amount
+      tags:
+      - Payments
+  /api/v1/payments/transaction-invoices/{transaction_uuid}:
+    get:
+      description: Downloads the customer's saved invoice as a PDF attachment. Errors
+        use the JSON API response envelope.
+      parameters:
+      - description: Transaction UUID
+        in: path
+        name: transaction_uuid
+        required: true
+        type: string
+      produces:
+      - application/pdf
+      - application/json
+      responses:
+        "200":
+          description: Invoice PDF attachment
+          schema:
+            type: file
+        "400":
+          description: Invalid transaction UUID
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "401":
+          description: Missing or invalid authentication, or inactive customer
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "403":
+          description: Transaction belongs to another customer
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "404":
+          description: Transaction or invoice not found
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/dto.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Get transaction invoice
       tags:
       - Payments
   /api/v1/payments/transactions/invoice-issue-request:

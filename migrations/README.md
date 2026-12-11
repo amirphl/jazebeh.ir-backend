@@ -4,10 +4,13 @@ This directory contains the ordered PostgreSQL schema history for Yamata no
 Orochi. The current schema head is:
 
 ```text
-0168_add_campaign_audience_report_customer_limit_index.sql
+0180_add_invoice_item_total.sql
+0181_create_transaction_invoice_pdfs.sql
+0182_create_blocked_audiences.sql
+0183_create_campaign_monitoring.sql
 ```
 
-There are 170 numbered up files and 169 numbered down files. Both aggregate
+There are 185 numbered up files and 181 numbered down files. Both aggregate
 manifests currently include every matching file exactly once.
 
 ## Naming and ordering
@@ -27,15 +30,15 @@ number—is the migration identity:
 - `0104_create_sent_rubika_messages`
 - `0104_create_splus_status_results`
 
-New changes should use the next unused ordinal (`0169` after the current head),
+New changes should use the next unused ordinal (`0184` after the current head),
 include a down file whenever rollback is safe, and update both aggregate
 manifests. Do not edit a migration that may already have been deployed; add a
 corrective migration so every environment retains the same append-only history.
 
 ## Aggregate manifests
 
-[`run_all_up.sql`](run_all_up.sql) includes all 170 up files in filename order.
-[`run_all_down.sql`](run_all_down.sql) includes all 169 available down files
+[`run_all_up.sql`](run_all_up.sql) includes all 185 up files.
+[`run_all_down.sql`](run_all_down.sql) includes all 181 available down files
 once. Its order is the reverse filename order except for the existing
 `0034`/`0035` swap; treat the checked-in manifest order as canonical and review
 dependencies before changing it.
@@ -108,8 +111,8 @@ The required-migrations helper is deliberately not a general migration engine.
 Its default `--verify-only` mode performs catalog checks without modifying the
 database. Explicit `--repair` mode requires the Bundle schema from `0111`,
 refuses to auto-apply destructive `0119`, applies an idempotent subset needed
-through `0136`, validates critical schema and data invariants, and then advances
-`.migration_tracker_beta` to at least `0136`. It preserves a valid tracker
+through `0152`, validates critical schema and data invariants, and then advances
+`.migration_tracker_beta` to at least `0152`. It preserves a valid tracker
 already pointing to a later available migration, so the helper cannot move
 general migration state backward.
 
@@ -134,6 +137,84 @@ columns, constraints, indexes, and data representations while retaining the
 same table.
 
 ## Recent rollout notes
+
+### `0183`: campaign delivery and click-integrity monitoring
+
+Creates uniquely keyed evaluation records and complete per-click discrepancy records for the two daily monitors. Apply this migration before deploying the application; rollback removes all monitoring evaluation and diagnostic history.
+
+### `0182`: globally blocked campaign audiences
+
+Creates the global `blocked_audiences` denylist without changing existing campaigns or their persisted audience allocations. The `audience_id` primary key provides the unique B-tree index used by Standard, Excel, and Smart Targeting eligibility anti-joins. Apply this migration before deploying the backend that references the table. The down migration drops the denylist and its configured audience IDs.
+
+### `0177`: deposit receipt notes
+
+Adds a non-null text note with an empty-string default for existing receipts
+and future inserts that omit it. Apply this migration before deploying the
+updated application. For rollback, restore the old application before dropping
+the column; the down migration permanently discards all stored notes.
+
+### `0176`: exclude empty click recipients
+
+Removes empty-string UIDs from materialized recipients and subtracts one from
+only the affected campaigns (floored at zero). Generated click rates update with
+the corrected counts. The repair is atomic and idempotent, takes the shared click
+materialization advisory lock, and retains raw clicks and the backfill cursor.
+Deploy with the new empty-UID filters in both materialization paths. There is no
+down migration because restoring invalid counts would reintroduce the bug.
+
+### `0175`: campaign listing indexes
+
+Adds concurrent indexes for latest completed finalization metadata per campaign
+and customer-scoped click-rate and update-time ordering. Run outside a transaction.
+The down migration removes only these indexes. API optimizations work before the
+indexes are installed, but production query performance should be checked after
+rollout with representative filters and page sizes.
+
+### `0173`: campaign click-rate materialization
+
+Adds `campaigns.click_count` and the generated `campaigns.click_rate`, a
+durable `click_rate_scheduler_state` cursor, a distinct recipient table, and
+an event UUID for idempotent local flushes. Existing click history is not
+backfilled by the migration: the scheduler folds it in incrementally. The
+generated rate updates automatically when either the count or statistics changes.
+
+### `0172`: line-number usage category
+
+Adds `line_numbers.usage_type`, backfilling Candoo rows as `own_users` and all
+other rows as `advertising`, then enforcing those two values. New rows default
+to `advertising`; application-level creation chooses `own_users` for Candoo
+when no usage type is supplied. The down migration drops the column and
+permanently discards the configured category.
+
+### `0174`: unique campaign titles per Bundle
+
+Renames campaigns that share the same exact `spec.title` inside one Bundle by
+appending a per-Bundle sequence suffix (`Title (1)`, `Title (2)`, ...). Campaigns
+without a Bundle and blank titles are left untouched. The suffix keeps the final
+title within the API's 255-character limit.
+
+The migration assigns the first unused sequence suffix per Bundle, including
+names assigned earlier in the migration (for example, two campaigns titled `A`
+next to an existing `A (1)` become `A (2)` and `A (3)`). It then adds the partial
+unique index `uk_campaigns_bundle_title` on `(bundle_id, (spec->>'title'))` for
+non-blank titles, so future duplicates are rejected by the database. Campaigns
+without a Bundle and blank titles are excluded from both the rename and the
+index.
+
+The migration has no down migration: the original titles are not retained, so
+review the affected rows before applying and back up the `campaigns` table.
+Dropping the index alone would not restore the previous titles.
+
+Because duplicates are now rejected by the database, application paths that
+copy a title into the same Bundle must generate a distinct one. `CloneCampaign`
+appends a random five-character suffix and retries a title collision.
+
+### `0171`: Smart Targeting line colors
+
+The transactional migration backfills Candoo lines as `black` and other lines
+as `white-then-pink`, then enforces the two values and a white/pink default.
+Stop line-number writers while applying it. The down migration drops the field
+and permanently discards its configured values; record them before rollback.
 
 ### `0119`: destructive identifier conversion
 
@@ -265,6 +346,11 @@ every production change.
 | `0166` | Durable asynchronous campaign audience-report jobs |
 | `0167` | Lease-scoped report staging and terminal-job purge indexing |
 | `0168` | Per-customer campaign audience-report submission limit index |
+| `0174` | Unique campaign titles per Bundle |
+| `0175` | Campaign listing and finalization metadata indexes |
+| `0176` | Remove materialized empty click recipients and correct counts |
+| `0177` | Customer notes on deposit receipts |
+| `0182` | Global blocked-audience exclusions for every campaign targeting method |
 
 ## Current schema areas
 
@@ -282,8 +368,9 @@ At head, the schema supports:
   audience/tag attribution;
 - wallets, immutable transactions, balance snapshots, fiat payments, deposit
   receipts, invoices, crypto payments, taxes, and agency discounts;
-- audience profiles, tags, source hierarchy/statistics, segment factors,
-  page/base prices, platform settings, line numbers, short links/clicks,
+- audience profiles, global campaign-audience blocking, tags, source
+  hierarchy/statistics, segment factors, page/base prices, platform settings,
+  line numbers, short links/clicks,
   multimedia, and tickets.
 
 ## Adding a migration
@@ -302,3 +389,16 @@ At head, the schema supports:
 9. Test the up migration and rollback on a disposable copy with
    `ON_ERROR_STOP=1`, including realistic data volume and failure recovery.
 10. Run affected application tests and update schema/API/operations docs.
+
+### `0179`: detach invoice audit action
+
+Adds `admin_detach_invoice_from_transaction` to the audit action enum. Apply before deploying the corresponding backend. The down migration is a no-op.
+
+### `0181`: transaction invoice PDF metadata
+
+Tracks staged, ready, and cleanup-pending private PDF files by invoice row and
+printable revision. The partial unique index permits one live record per
+invoice revision, while cleanup candidates are indexed by status and update
+time. The down migration drops the metadata table and does not remove files
+from the shared upload volume; remove persisted files separately before
+rolling this migration back.

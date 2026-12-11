@@ -520,5 +520,44 @@
 \echo 'Running 0170_add_bundle_action_file_staging_status.sql...'
 \i migrations/0170_add_bundle_action_file_staging_status.sql
 
+\echo 'Running 0171_add_line_smart_targeting_color.sql...'
+\i migrations/0171_add_line_smart_targeting_color.sql
+
+\echo 'Running 0172_add_line_usage_type.sql...'
+\i migrations/0172_add_line_usage_type.sql
+
+\echo 'Running 0173_create_campaign_click_rate_materialization.sql...'
+\i migrations/0173_create_campaign_click_rate_materialization.sql
+
+\echo 'Running 0174_make_bundle_campaign_titles_unique.sql...'
+\i migrations/0174_make_bundle_campaign_titles_unique.sql
+
+\echo 'Running 0175_optimize_campaign_listing.sql...'
+\i migrations/0175_optimize_campaign_listing.sql
+
+\echo 'Running 0176_exclude_empty_click_recipients.sql...'
+\i migrations/0176_exclude_empty_click_recipients.sql
+
+\echo 'Running 0177_add_note_to_deposit_receipts.sql...'
+\i migrations/0177_add_note_to_deposit_receipts.sql
+
+\echo 'Running 0178_create_transaction_invoices.sql...'
+\i migrations/0178_create_transaction_invoices.sql
+
+\echo 'Running 0179_add_admin_detach_invoice_audit_action.sql...'
+\i migrations/0179_add_admin_detach_invoice_audit_action.sql
+
+\echo 'Running 0180_add_invoice_item_total.sql...'
+\i migrations/0180_add_invoice_item_total.sql
+
+\echo 'Running 0181_create_transaction_invoice_pdfs.sql...'
+\i migrations/0181_create_transaction_invoice_pdfs.sql
+
+\echo 'Running 0182_create_blocked_audiences.sql...'
+\i migrations/0182_create_blocked_audiences.sql
+
+\echo 'Running 0183_create_campaign_monitoring.sql...'
+\i migrations/0183_create_campaign_monitoring.sql
+
 \echo 'All migrations completed successfully!'
 \echo 'Database schema is now ready for the Yamata no Orochi wallet, and payment system with comprehensive audit logging and tax collection.' 

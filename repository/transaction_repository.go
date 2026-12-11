@@ -9,6 +9,7 @@ import (
 
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 )
 
@@ -55,6 +56,27 @@ func NewTransactionRepository(db *gorm.DB) TransactionRepository {
 	return &TransactionRepositoryImpl{
 		BaseRepository: NewBaseRepository[models.Transaction, models.TransactionFilter](db),
 	}
+}
+
+// LockTransactionForUpdate serializes invoice and external-invoice changes for
+// one transaction. The caller must provide an active transaction context.
+func LockTransactionForUpdate(ctx context.Context, transactionID uint) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	return tx.WithContext(ctx).Exec("SELECT id FROM transactions WHERE id = ? FOR UPDATE", transactionID).Error
+}
+
+// LockTransactionForShare coordinates buyer invoice reads with admin update
+// locks while allowing concurrent buyer reads. The caller must provide an
+// active transaction context.
+func LockTransactionForShare(ctx context.Context, transactionID uint) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	return tx.WithContext(ctx).Exec("SELECT id FROM transactions WHERE id = ? FOR SHARE", transactionID).Error
 }
 
 // ByID finds a transaction by ID
@@ -230,6 +252,8 @@ func (r *TransactionRepositoryImpl) GetAdminListWithCustomer(
 	var transactions []*models.Transaction
 
 	query := db.Model(&models.Transaction{}).
+		Select("transactions.*, active_invoice.invoice_id AS transaction_invoice_id").
+		Joins("LEFT JOIN (SELECT id AS invoice_id, transaction_id AS invoice_transaction_id FROM transaction_invoices WHERE deleted_at IS NULL) AS active_invoice ON active_invoice.invoice_transaction_id = transactions.id").
 		Preload("Customer").
 		Preload("Customer.AccountType")
 	query = r.applyFilter(query, filter)
@@ -250,6 +274,40 @@ func (r *TransactionRepositoryImpl) GetAdminListWithCustomer(
 		return nil, err
 	}
 	return transactions, nil
+}
+
+// LatestCampaignFinalizations returns at most one metadata record per campaign.
+// Keep this predicate aligned with idx_transactions_campaign_finalization_latest.
+func (r *TransactionRepositoryImpl) LatestCampaignFinalizations(ctx context.Context, campaignIDs []uint) ([]*models.Transaction, error) {
+	if len(campaignIDs) == 0 {
+		return []*models.Transaction{}, nil
+	}
+	var rows []*models.Transaction
+	err := latestCampaignFinalizationsQuery(r.getDB(ctx), campaignIDs).Scan(&rows).Error
+	return rows, err
+}
+
+func latestCampaignFinalizationsQuery(db *gorm.DB, campaignIDs []uint) *gorm.DB {
+	ids := make([]string, 0, len(campaignIDs))
+	for _, id := range campaignIDs {
+		ids = append(ids, strconv.FormatUint(uint64(id), 10))
+	}
+	// The lateral LIMIT performs one index lookup per requested campaign instead
+	// of scanning every historical finalization before deduplicating the results.
+	return db.Raw(`
+SELECT finalization.metadata
+FROM unnest(?::text[]) AS requested(campaign_id)
+CROSS JOIN LATERAL (
+    SELECT metadata
+    FROM transactions
+    WHERE metadata->>'campaign_id' = requested.campaign_id
+      AND metadata->>'source' = 'campaign_update'
+      AND metadata->>'operation' = 'reserve_budget'
+      AND type = 'freeze' AND status = 'completed'
+      AND deleted_at IS NULL
+    ORDER BY id DESC
+    LIMIT 1
+) AS finalization`, pq.StringArray(ids))
 }
 
 // ByFilter retrieves transactions based on filter criteria
@@ -355,8 +413,10 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 	db := r.getDB(ctx)
 
 	query := db.Model(&models.Transaction{}).
-		Where("wallet_id = ?", walletID).
-		Where("customer_id = ?", customerID).
+		Joins("LEFT JOIN transaction_invoices AS ti ON ti.transaction_id = transactions.id AND ti.deleted_at IS NULL").
+		Select("transactions.*, ti.id AS transaction_invoice_id").
+		Where("transactions.wallet_id = ?", walletID).
+		Where("transactions.customer_id = ?", customerID).
 		Where(`((metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?) OR (metadata->>'source' = ? AND metadata->>'operation' = ?))`,
 			models.TransactionSourceIncreaseCustomerFreePlusCredit, "increase_customer_free_plus_credit",
 			models.TransactionSourceIncreaseAgencyShareWithTax, "increase_agency_share_with_tax",
@@ -365,16 +425,16 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 			"admin_campaign_cancel", "cancel_campaign_refund_spent")
 
 	if startDate != nil {
-		query = query.Where("created_at >= ?", *startDate)
+		query = query.Where("transactions.created_at >= ?", *startDate)
 	}
 	if endDate != nil {
-		query = query.Where("created_at <= ?", *endDate)
+		query = query.Where("transactions.created_at <= ?", *endDate)
 	}
 	if txType != nil {
-		query = query.Where("type = ?", *txType)
+		query = query.Where("transactions.type = ?", *txType)
 	}
 	if status != nil {
-		query = query.Where("status = ?", *status)
+		query = query.Where("transactions.status = ?", *status)
 	}
 
 	var total int64
@@ -390,7 +450,7 @@ func (r *TransactionRepositoryImpl) GetHistoryWithMetadata(
 	}
 
 	var transactions []*models.Transaction
-	if err := query.Order("id DESC").Find(&transactions).Error; err != nil {
+	if err := query.Order("transactions.id DESC").Find(&transactions).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -465,6 +525,17 @@ func (r *TransactionRepositoryImpl) applyFilter(query *gorm.DB, filter models.Tr
 
 	if filter.CampaignID != nil {
 		query = query.Where("(metadata->>'campaign_id')::bigint = ?", *filter.CampaignID)
+	}
+	if len(filter.CampaignIDs) > 0 {
+		campaignIDs := make([]string, 0, len(filter.CampaignIDs))
+		for _, campaignID := range filter.CampaignIDs {
+			if campaignID != 0 {
+				campaignIDs = append(campaignIDs, strconv.FormatUint(uint64(campaignID), 10))
+			}
+		}
+		if len(campaignIDs) > 0 {
+			query = query.Where("metadata->>'campaign_id' IN ?", campaignIDs)
+		}
 	}
 
 	return query
@@ -669,4 +740,20 @@ func (r *TransactionRepositoryImpl) AggregateCustomersShares(
 		return nil, err
 	}
 	return rows, nil
+}
+
+// RemoveCustomerInvoiceAssociation removes only the invoice metadata key under an active transaction.
+func RemoveCustomerInvoiceAssociation(ctx context.Context, id uint, updatedAt time.Time) error {
+	tx, err := transactionForLock(ctx)
+	if err != nil {
+		return err
+	}
+	result := tx.WithContext(ctx).Model(&models.Transaction{}).Where("id = ?", id).Updates(map[string]any{"metadata": gorm.Expr("metadata - 'customer_invoice_uuid'"), "updated_at": updatedAt})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("invoice detach affected unexpected number of rows")
+	}
+	return nil
 }

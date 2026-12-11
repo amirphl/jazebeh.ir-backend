@@ -3,6 +3,39 @@
 
 \set ON_ERROR_STOP on
 
+\echo 'Running 0183_create_campaign_monitoring_down.sql...'
+\i migrations/0183_create_campaign_monitoring_down.sql
+
+\echo 'Running 0182_create_blocked_audiences_down.sql...'
+\i migrations/0182_create_blocked_audiences_down.sql
+
+\echo 'Running 0181_create_transaction_invoice_pdfs_down.sql...'
+\i migrations/0181_create_transaction_invoice_pdfs_down.sql
+
+\echo 'Running 0180_add_invoice_item_total_down.sql...'
+\i migrations/0180_add_invoice_item_total_down.sql
+
+\echo 'Running 0179_add_admin_detach_invoice_audit_action_down.sql...'
+\i migrations/0179_add_admin_detach_invoice_audit_action_down.sql
+
+\echo 'Running 0178_create_transaction_invoices_down.sql...'
+\i migrations/0178_create_transaction_invoices_down.sql
+
+\echo 'Running 0177_add_note_to_deposit_receipts_down.sql...'
+\i migrations/0177_add_note_to_deposit_receipts_down.sql
+
+\echo 'Running 0175_optimize_campaign_listing_down.sql...'
+\i migrations/0175_optimize_campaign_listing_down.sql
+
+\echo 'Running 0173_create_campaign_click_rate_materialization_down.sql...'
+\i migrations/0173_create_campaign_click_rate_materialization_down.sql
+
+\echo 'Running 0172_add_line_usage_type_down.sql...'
+\i migrations/0172_add_line_usage_type_down.sql
+
+\echo 'Running 0171_add_line_smart_targeting_color_down.sql...'
+\i migrations/0171_add_line_smart_targeting_color_down.sql
+
 \echo 'Running 0170_add_bundle_action_file_staging_status_down.sql...'
 \i migrations/0170_add_bundle_action_file_staging_status_down.sql
 

@@ -52,6 +52,7 @@ type AudienceProfileRepository interface {
 	ByID(ctx context.Context, id uint) (*models.AudienceProfile, error)
 	ByIDs(ctx context.Context, ids []int64) ([]*models.AudienceProfile, error)
 	ByUID(ctx context.Context, uid string) (*models.AudienceProfile, error)
+	// ByUIDs resolves Excel campaign targets and excludes globally blocked profiles.
 	ByUIDs(ctx context.Context, uids []string) ([]*models.AudienceProfile, error)
 	SelectCampaignCandidates(
 		ctx context.Context,
@@ -140,7 +141,9 @@ type BundleRepository interface {
 
 // CampaignRepository defines the interface for campaign data access
 type CampaignRepository interface {
+	ByFilterForDisplay(ctx context.Context, filter models.CampaignFilter, orderBy string, limit, offset int) ([]*models.Campaign, error)
 	Repository[models.Campaign, models.CampaignFilter]
+	TitleExistsInBundle(ctx context.Context, bundleID uint, title string, excludeID uint) (bool, error)
 	ByID(ctx context.Context, id uint) (*models.Campaign, error)
 	ByUUID(ctx context.Context, uuid string) (*models.Campaign, error)
 	ByCustomerID(ctx context.Context, customerID uint, limit, offset int) ([]*models.Campaign, error)
@@ -158,8 +161,7 @@ type CampaignRepository interface {
 	CountByStatus(ctx context.Context, status models.CampaignStatus) (int, error)
 	GetPendingApproval(ctx context.Context, limit, offset int) ([]*models.Campaign, error)
 	GetScheduledCampaigns(ctx context.Context, from, to time.Time) ([]*models.Campaign, error)
-	AggregateClickCountsByCampaignIDs(ctx context.Context, campaignIDs []uint) (map[uint]int64, error)
-	AggregateClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint, startDate, endDate time.Time) (map[uint]int64, error)
+	ClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]int64, error)
 	AggregateTotalSentByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]uint64, error)
 }
 
@@ -177,6 +179,7 @@ type WalletRepository interface {
 
 // TransactionRepository defines the interface for transaction data access
 type TransactionRepository interface {
+	LatestCampaignFinalizations(ctx context.Context, campaignIDs []uint) ([]*models.Transaction, error)
 	Repository[models.Transaction, models.TransactionFilter]
 	HasCompletedCampaignPartialRefund(ctx context.Context, customerID, campaignID uint) (bool, error)
 	ByID(ctx context.Context, id uint) (*models.Transaction, error)
@@ -226,6 +229,28 @@ type TransactionRepository interface {
 		customerID uint,
 		orderBy string,
 	) ([]*AgencyCustomerDiscountAggregate, error)
+}
+
+// TransactionInvoiceRepository defines persistence operations for editable
+// transaction invoices and their ordered line items.
+type TransactionInvoiceRepository interface {
+	Create(ctx context.Context, invoice *models.TransactionInvoice, items []*models.TransactionInvoiceItem) error
+	ByTransactionID(ctx context.Context, transactionID uint) (*models.TransactionInvoice, error)
+	UpdateWithItems(ctx context.Context, invoice *models.TransactionInvoice, items []*models.TransactionInvoiceItem, replaceItems bool) error
+	SoftDelete(ctx context.Context, invoiceID uint, deletedAt time.Time) error
+}
+
+// TransactionInvoicePDFRepository tracks private rendered PDF revisions.
+type TransactionInvoicePDFRepository interface {
+	FindReady(ctx context.Context, invoiceID uint, revisionDigest string) (*models.TransactionInvoicePDF, error)
+	CreateStaging(ctx context.Context, pdf *models.TransactionInvoicePDF) error
+	PromoteStaged(ctx context.Context, id uuid.UUID, fileSHA256 string) error
+	MarkDeletePending(ctx context.Context, id uuid.UUID) error
+	MarkObsoleteRevisions(ctx context.Context, invoiceID uint, currentRevisionDigest string) error
+	MarkAllDeletePending(ctx context.Context, invoiceID uint) error
+	ListCleanupCandidates(ctx context.Context, stagingBefore time.Time, limit int) ([]*models.TransactionInvoicePDF, error)
+	ByID(ctx context.Context, id uuid.UUID) (*models.TransactionInvoicePDF, error)
+	DeleteCleanupCandidate(ctx context.Context, id uuid.UUID, stagingBefore time.Time) error
 }
 
 // ACLChangeRequestRepository defines operations for maker-checker requests.
@@ -341,6 +366,7 @@ type CampaignSelectedTagRepository interface {
 		bundleID, campaignID uint,
 		search string,
 		capacity *int64,
+		usedInCampaignOnly bool,
 		sortBy, sortDirection string,
 		limit, offset int,
 	) ([]*models.SmartTargetingTagRow, int64, error)

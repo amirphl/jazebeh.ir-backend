@@ -14,15 +14,14 @@ The application is a Go 1.26 service built on Fiber v3, GORM, PostgreSQL, and Re
 - Bundle-based test and execution phases, audience selection, scoring, and campaign grouping.
 - Asynchronous bundle smart-tag evaluation through an OpenAI-compatible Responses API.
 - Wallets, Atipay, deposit receipts, invoices, crypto-payment providers, and agency discounts.
-- Short links and click reporting, media, tickets, pricing, platform settings, admin customer management, and maker-checker access control.
+- Short links with buffered local collection, durable external synchronization, and materialized lifetime campaign click reporting; media, tickets, pricing, platform settings, admin customer management, and maker-checker access control.
 - Prometheus metrics, Grafana dashboards, structured/rotated logs, request IDs, and Sentry-compatible GlitchTip reporting.
 
 The checked-in aggregate migration manifest currently ends at
-`0170_add_bundle_action_file_staging_status.sql`. Recent schema work includes
-durable, bounded customer campaign-audience report jobs, optimized bounded
-click reporting, and explicit staging state for bundle action files. Treat the
-aggregate manifest as the authoritative migration history before operating on
-an existing database.
+`0183_create_campaign_monitoring.sql`. Recent schema work includes globally
+blocked campaign audiences and durable campaign delivery/click-integrity
+monitoring. Treat the aggregate manifest as the authoritative migration history
+before operating on an existing database.
 
 ## Source of Truth
 
@@ -53,6 +52,7 @@ Use these files when documentation and implementation differ:
 | [Jazebeh audience CSV import runbook](JAZEBEH_AUDIENCE_CSV_IMPORT_RUNBOOK.md) | Production procedure for validating, importing, monitoring, and verifying large mixed new/update audience exports |
 | [Resumable audience CSV batch import](JAZEBEH_AUDIENCE_CSV_BATCH_IMPORT_RUNBOOK.md) | Nightly 100,000-row atomic audience upserts that retain checkpointed progress while application services remain running |
 | [Smart Targeting API](smart-targeting-api.md) | Tag selection, exact capacity, Test sampling, and Execution ordering |
+| [Short-link and click-rate flow](../business_flow/SHORT_LINKS_AND_CLICK_RATE_README.md) | Local/external click collection, materialization, backfill, and monitoring limits |
 | [Normal-targeting campaign diagnostics](normal-targeting-campaign-diagnostics/) | Reporting and validation queries for standard campaign selection and delivery |
 | [Bale integration](bale.md) | Implemented Najva v2/Safir v3 client, batching, uploads, status, and retries |
 | [Migration guide](../migrations/README.md) | Current schema head, migration groups, execution, rollback, and known gaps |
@@ -150,6 +150,7 @@ Smart-tag evaluation is off by default. When enabling it:
 - Enable `SMART_TAG_EVALUATION_SCHEDULER_ENABLED` only when this process should claim queued runs.
 - Enable `SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED` only when this process should claim exact Smart Targeting capacity jobs.
 - Enable `SMART_TARGETING_TEST_SAMPLING_SCHEDULER_ENABLED` only when this process should claim Smart Targeting Test sampling jobs.
+- Enable `CLICK_RATE_SCHEDULER_ENABLED` on exactly one process that owns click-rate backfill; local/external click writers materialize live events independently.
 
 The scheduler poll interval, maximum parallel runs, tag batch size, validation strictness, model, reasoning effort, token limit, timeout, retry count, temperature, and optional proxy are configurable through `env.template`.
 

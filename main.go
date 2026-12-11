@@ -31,6 +31,7 @@ import (
 	businessflow "github.com/amirphl/Yamata-no-Orochi/business_flow"
 	"github.com/amirphl/Yamata-no-Orochi/config"
 	_ "github.com/amirphl/Yamata-no-Orochi/docs"
+	"github.com/amirphl/Yamata-no-Orochi/internal/clickbuffer"
 	"github.com/amirphl/Yamata-no-Orochi/repository"
 	"github.com/gofiber/fiber/v3"
 	"github.com/prometheus/client_golang/prometheus"
@@ -74,10 +75,12 @@ func redactDatabaseLogMessage(message string) string {
 
 // Application represents the main application structure
 type Application struct {
-	router    *router.FiberRouter
-	config    *config.ProductionConfig
-	server    *fiber.App
-	stopFuncs []func()
+	router          *router.FiberRouter
+	config          *config.ProductionConfig
+	server          *fiber.App
+	stopFuncs       []func()
+	stopClickRate   func()
+	stopLocalClicks func()
 }
 
 // dbStatsCollector exposes sql.DB Stats to Prometheus
@@ -261,17 +264,24 @@ func main() {
 	<-sigChan
 	log.Println("Shutting down gracefully...")
 
-	// Stop background workers
-	for _, fn := range app.stopFuncs {
-		fn()
-	}
-
-	// Graceful  shutdown
+	// Stop accepting requests before flushing the local click buffer.
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer shutdownCancel()
 
 	if err := app.server.ShutdownWithContext(shutdownCtx); err != nil {
 		log.Printf("Error during shutdown: %v", err)
+	}
+	// Cancel the historical worker first, then flush while the process still
+	// has a shutdown budget. Other workers can take longer to drain.
+	if app.stopClickRate != nil {
+		app.stopClickRate()
+	}
+	if app.stopLocalClicks != nil {
+		app.stopLocalClicks()
+	}
+	// Stop remaining background workers.
+	for _, fn := range app.stopFuncs {
+		fn()
 	}
 	observability.ShutdownSentry(shutdownCtx)
 
@@ -396,7 +406,7 @@ func initializeOTPSMSService(cfg *config.ProductionConfig) services.SMSService {
 	factory := services.ExternalFactory{Mock: cfg.MockExternal}
 	svc, err := factory.OTPSMS(cfg)
 	if err != nil {
-		log.Printf("Failed to initialize proxy-enabled OTP SMS service, falling back to direct connection: %v", err)
+		log.Printf("Failed to initialize proxy-enabled OTP SMS service, falling back to default transport: %v", err)
 		return services.NewPayamSMSService(&cfg.SMS, &cfg.PayamSMS)
 	}
 
@@ -441,6 +451,26 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	paymentRequestRepo := repository.NewPaymentRequestRepository(db)
 	balanceSnapshotRepo := repository.NewBalanceSnapshotRepository(db)
 	transactionRepo := repository.NewTransactionRepository(db)
+	transactionInvoiceRepo := repository.NewTransactionInvoiceRepository(db)
+	transactionInvoicePDFRepo := repository.NewTransactionInvoicePDFRepository(db)
+	transactionInvoicePDFRuntime, err := services.StartTransactionInvoicePDFRuntime(
+		cfg.Scheduler.TransactionInvoicePDFStorageRoot,
+		"",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("initialize transaction invoice PDF runtime: %w", err)
+	}
+	runtimeTransferred := false
+	defer func() {
+		if !runtimeTransferred {
+			_ = transactionInvoicePDFRuntime.Close()
+		}
+	}()
+	stopFuncs = append(stopFuncs, func() {
+		if err := transactionInvoicePDFRuntime.Close(); err != nil {
+			log.Printf("Error closing transaction invoice PDF runtime: %v", err)
+		}
+	})
 	agencyDiscountRepo := repository.NewAgencyDiscountRepository(db)
 	depositReceiptRepo := repository.NewDepositReceiptRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
@@ -475,6 +505,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	shortLinkClickRepo := repository.NewShortLinkClickRepository(db)
 	externalShortLinkSyncRepo := repository.NewExternalShortLinkSyncRepository(db)
 	tagTestPerformanceRepo := repository.NewTagTestPerformanceRepository(db)
+	clickRateRepo := repository.NewClickRateRepository(db)
 	campaignRefundReconciliationRepo := repository.NewCampaignRefundReconciliationRepository(db)
 	segmentPriceFactorRepo := repository.NewSegmentPriceFactorRepository(db)
 	platformBasePriceRepo := repository.NewPlatformBasePriceRepository(db)
@@ -634,6 +665,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		auditRepo,
 		balanceSnapshotRepo,
 		transactionRepo,
+		transactionInvoiceRepo,
 		agencyDiscountRepo,
 		depositReceiptRepo,
 		multimediaRepo,
@@ -654,6 +686,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		auditRepo,
 		balanceSnapshotRepo,
 		transactionRepo,
+		transactionInvoiceRepo,
 		agencyDiscountRepo,
 		depositReceiptRepo,
 		multimediaRepo,
@@ -662,6 +695,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		cfg.System,
 		cfg.Deployment,
 	)
+	transactionInvoiceFlow := businessflow.NewTransactionInvoiceFlow(transactionInvoiceRepo, transactionRepo, customerRepo, db)
 
 	// Initialize CryptoPaymentFlow (providers registry)
 	providers := map[string]services.CryptoPaymentProvider{}
@@ -788,7 +822,9 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	platformBasePriceFlow := businessflow.NewPlatformBasePriceFlow(platformBasePriceRepo)
 	platformBasePriceAdminFlow := businessflow.NewPlatformBasePriceAdminFlow(platformBasePriceRepo, auditRepo)
 
-	shortLinkVisitFlow := businessflow.NewShortLinkVisitFlow(shortLinkRepo, shortLinkClickRepo)
+	localClickBuffer := clickbuffer.New(shortLinkClickRepo.(clickbuffer.Store))
+	stopLocalClickBuffer := localClickBuffer.Start(context.Background())
+	shortLinkVisitFlow := businessflow.NewShortLinkVisitFlow(shortLinkRepo, localClickBuffer)
 
 	// Admin short-links flows and handler
 	adminShortLinkFlow := businessflow.NewAdminShortLinkFlow(
@@ -844,8 +880,15 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		bundleActionFlow,
 		campaignAudienceReportJobFlow,
 	)
-	paymentHandler := handlers.NewPaymentHandler(paymentFlow, cfg.MockExternal)
-	paymentAdminHandler := handlers.NewPaymentAdminHandler(paymentAdminFlow)
+	transactionInvoicePDFFlow := businessflow.NewTransactionInvoicePDFFlow(transactionInvoicePDFRepo, transactionInvoicePDFRuntime.Store(), transactionInvoicePDFRuntime.Renderer(), transactionInvoiceFlow)
+	stopFuncs = append(stopFuncs, scheduler.StartTransactionInvoicePDFCleanup(context.Background(), transactionInvoicePDFFlow))
+	paymentHandler := handlers.NewPaymentHandler(
+		paymentFlow,
+		transactionInvoiceFlow,
+		transactionInvoicePDFFlow,
+		cfg.MockExternal,
+	)
+	paymentAdminHandler := handlers.NewPaymentAdminHandler(paymentAdminFlow, transactionInvoiceFlow)
 	cryptoPaymentHandler := handlers.NewCryptoPaymentHandler(cryptoPaymentFlow, cfg)
 	agencyHandler := handlers.NewAgencyHandler(agencyFlow)
 	authAdminHandler := handlers.NewAuthAdminHandler(adminAuthFlow)
@@ -971,7 +1014,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			} else {
 				balanceClient, err = scheduler.NewPayamBalanceClientWithHTTPSProxy(cfg.PayamSMS, cfg.IRHTTPSProxy)
 				if err != nil {
-					log.Printf("payamsms balance monitor: proxy client setup failed, using direct connection: %v", err)
+					log.Printf("payamsms balance monitor: proxy client setup failed, using default transport: %v", err)
 					balanceClient = scheduler.NewPayamBalanceClient(cfg.PayamSMS)
 				}
 			}
@@ -983,6 +1026,29 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 				cfg.Scheduler.PayamBalanceMonitorInterval,
 				cfg.Scheduler.PayamBalanceMonitorThresholdTomans,
 				cfg.Scheduler.PayamBalanceMonitorMaxAlertInterval,
+			)
+			stopFuncs = append(stopFuncs, balanceScheduler.Start(context.Background()))
+		}
+
+		if cfg.Scheduler.CandooBalanceMonitorEnabled {
+			var balanceClient scheduler.CandooBalanceClient
+			if cfg.MockExternal {
+				balanceClient = scheduler.NewMockCandooBalanceClient()
+			} else {
+				balanceClient, err = scheduler.NewCandooBalanceClientWithHTTPSProxy(cfg.CandooSMS, cfg.IRHTTPSProxy)
+				if err != nil {
+					log.Printf("candoo balance monitor: proxy client setup failed, using default transport: %v", err)
+					balanceClient = scheduler.NewCandooBalanceClient(cfg.CandooSMS)
+				}
+			}
+			balanceScheduler := scheduler.NewCandooBalanceScheduler(
+				balanceClient,
+				notificationService,
+				cfg.Admin,
+				log.Default(),
+				cfg.Scheduler.CandooBalanceMonitorInterval,
+				cfg.Scheduler.CandooBalanceMonitorThresholdTomans,
+				cfg.Scheduler.CandooBalanceMonitorMaxAlertInterval,
 			)
 			stopFuncs = append(stopFuncs, balanceScheduler.Start(context.Background()))
 		}
@@ -1009,6 +1075,11 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			campaignExecutionLimiter,
 			cfg.Scheduler.SMSCampaignBatchSendConcurrency,
 		)
+		if !cfg.Scheduler.MessageSendMockEnabled {
+			if err := smsSched.ConfigureHTTPSProxy(cfg.PayamSMS, cfg.CandooSMS, cfg.IRHTTPSProxy); err != nil {
+				return nil, fmt.Errorf("initialize SMS campaign scheduler: %w", err)
+			}
+		}
 		stopSMSScheduler := smsSched.Start(context.Background())
 		stopFuncs = append(stopFuncs, stopSMSScheduler)
 
@@ -1031,7 +1102,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
+			cfg.Scheduler.BaleCampaignBatchSendConcurrency,
 		)
+		if !cfg.Scheduler.MessageSendMockEnabled {
+			if err := baleSched.ConfigureHTTPSProxy(cfg.IRHTTPSProxy); err != nil {
+				return nil, fmt.Errorf("initialize Bale campaign scheduler: %w", err)
+			}
+		}
 		stopBaleScheduler := baleSched.Start(context.Background())
 		stopFuncs = append(stopFuncs, stopBaleScheduler)
 
@@ -1054,7 +1131,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
+			cfg.Scheduler.RubikaCampaignBatchSendConcurrency,
 		)
+		if !cfg.Scheduler.MessageSendMockEnabled {
+			if err := rubikaSched.ConfigureHTTPSProxy(cfg.IRHTTPSProxy); err != nil {
+				return nil, fmt.Errorf("initialize Rubika campaign scheduler: %w", err)
+			}
+		}
 		stopRubikaScheduler := rubikaSched.Start(context.Background())
 		stopFuncs = append(stopFuncs, stopRubikaScheduler)
 
@@ -1077,7 +1160,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
+			cfg.Scheduler.SplusCampaignBatchSendConcurrency,
 		)
+		if !cfg.Scheduler.MessageSendMockEnabled {
+			if err := splusSched.ConfigureHTTPSProxy(cfg.IRHTTPSProxy); err != nil {
+				return nil, fmt.Errorf("initialize Splus campaign scheduler: %w", err)
+			}
+		}
 		stopSplusScheduler := splusSched.Start(context.Background())
 		stopFuncs = append(stopFuncs, stopSplusScheduler)
 	}
@@ -1144,6 +1233,40 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		stopFuncs = append(stopFuncs, stopTagTestPerformanceScheduler)
 	}
 
+	var stopClickRateScheduler func()
+	if cfg.Scheduler.ClickRateSchedulerEnabled {
+		clickRateScheduler := scheduler.NewClickRateScheduler(
+			clickRateRepo,
+			log.Default(),
+			cfg.Scheduler.ClickRateSchedulerInterval,
+			cfg.Scheduler.ClickRateSchedulerBatchSize,
+			cfg.Scheduler.ClickRateSchedulerMaxBatchesPerRun,
+			cfg.Scheduler.ClickRateSchedulerJobTimeout,
+		)
+		stopClickRateScheduler = clickRateScheduler.Start(context.Background())
+	}
+
+	if cfg.Scheduler.CampaignDeliveryRateMonitorEnabled || cfg.Scheduler.CampaignClickIntegrityMonitorEnabled {
+		campaignMonitorRepo := repository.NewCampaignMonitorRepository(db)
+		monitorCfg := scheduler.CampaignMonitorConfig{
+			LookbackDays:        cfg.Scheduler.CampaignMonitorLookbackDays,
+			DeliveryThreshold:   cfg.Scheduler.CampaignDeliveryRateThreshold,
+			NotificationRetries: cfg.Scheduler.CampaignMonitorNotificationMaxAttempts,
+			RetryDelay:          cfg.Scheduler.CampaignMonitorNotificationRetryDelay,
+			JobTimeout:          cfg.Scheduler.CampaignMonitorJobTimeout,
+		}
+		if cfg.Scheduler.CampaignDeliveryRateMonitorEnabled {
+			monitorCfg.Schedule = cfg.Scheduler.CampaignDeliveryRateMonitorSchedule
+			monitor := scheduler.NewCampaignDeliveryRateScheduler(campaignMonitorRepo, notificationService, cfg.Admin, log.Default(), monitorCfg)
+			stopFuncs = append(stopFuncs, monitor.Start(context.Background()))
+		}
+		if cfg.Scheduler.CampaignClickIntegrityMonitorEnabled {
+			monitorCfg.Schedule = cfg.Scheduler.CampaignClickIntegrityMonitorSchedule
+			monitor := scheduler.NewCampaignClickIntegrityScheduler(campaignMonitorRepo, notificationService, cfg.Admin, log.Default(), monitorCfg)
+			stopFuncs = append(stopFuncs, monitor.Start(context.Background()))
+		}
+	}
+
 	if cfg.Scheduler.BundleActionFileSchedulerEnabled {
 		bundleActionScheduler := scheduler.NewBundleActionFileScheduler(
 			bundleActionFlow,
@@ -1197,14 +1320,16 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	} else if err != nil {
 		log.Printf("failed to start metrics server: %v", err)
 	}
-
 	application := &Application{
-		router:    fiberRouter,
-		config:    cfg,
-		server:    fiberRouter.GetApp(),
-		stopFuncs: stopFuncs,
+		router:          fiberRouter,
+		config:          cfg,
+		server:          fiberRouter.GetApp(),
+		stopFuncs:       stopFuncs,
+		stopClickRate:   stopClickRateScheduler,
+		stopLocalClicks: stopLocalClickBuffer,
 	}
 
+	runtimeTransferred = true
 	return application, nil
 }
 

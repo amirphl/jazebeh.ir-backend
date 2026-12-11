@@ -73,15 +73,32 @@ values after deployment.
 | Redis/cache | `CACHE_*`, `REDIS_PASSWORD` | Compose injects `redis://redis-beta:6379` for the app. |
 | Deployment | `DOMAIN`, `API_DOMAIN`, `MONITORING_DOMAIN`, `SENTRY_*_DOMAIN`, `PGADMIN_*`, `CERTBOT_EMAIL`, `GRAFANA_ADMIN_PASSWORD`, backup variables | The deployment script renders nginx from the explicit domain argument. pgAdmin credential paths refer to protected host files; they are not credential values. |
 | Business identities | `ADMIN_*`, `SYSTEM_*`, `TAX_*` | UUIDs must match the database identities and wallets. |
-| Messaging | `SMS_*`, `PAYAM_SMS_*`, `BALE_*`, `RUBIKA_*`, `SPLUS_*`, `MESSAGE_*` | Bale provider behavior is documented in [`bale.md`](bale.md). |
+| Messaging | `SMS_*`, `PAYAM_SMS_*`, `BALE_*`, `RUBIKA_*`, `SPLUS_*`, `MESSAGE_*`, `IR_HTTPS_PROXY` | The optional IR proxy applies to OTP SMS, campaign sends, test sends, and Payam/Candoo balance checks. Bale provider behavior is documented in [`bale.md`](bale.md). |
 | Payments | `ATIPAY_*`, `CRYPTO_*`, `OXA_*` | Set `CRYPTO_ENABLED=false` to disable crypto payments; only OxaPay is accepted when enabled. |
-| Bot/schedulers | `BOT_*`, `CAMPAIGN_*`, `SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED`, `SMART_TARGETING_TEST_SAMPLING_SCHEDULER_ENABLED`, `TAG_TEST_PERFORMANCE_SCHEDULER_*` | Production deliberately splits API-owned and campaign-execution workers. |
-| Smart-tag evaluation | `SMART_TAG_EVALUATION_*`, `OPENAI_API_KEY`, `IR_HTTPS_PROXY` | The API owns these jobs in the current production topology. |
+| Bot/schedulers | `BOT_*`, `CAMPAIGN_*`, `SMART_TARGETING_*_SCHEDULER_*`, `TAG_TEST_PERFORMANCE_SCHEDULER_*`, `CLICK_RATE_SCHEDULER_*`, `BUNDLE_ACTION_FILE_SCHEDULER_*` | Production deliberately splits API-owned and campaign-execution workers. The API exclusively owns daily delivery-rate and click-integrity monitors. |
+| Smart-tag evaluation | `SMART_TAG_EVALUATION_*`, `OPENAI_API_KEY` | The API owns these jobs in the current production topology. Use `SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY` for a dedicated OpenAI proxy. |
 | Certificate monitor | `CERT_ALERT_*`, `DOMAIN_MONITOR_*` | Monitoring checks and alerts; it does not issue or renew certificates. |
 
 Comma-separated values are used for string slices such as origins, supported
 coins, admin mobiles, API keys, and IP lists. `ADMIN_2FA_MOBILES` is a
 comma-separated `mobile:value` map.
+
+## Outbound proxies
+
+`IR_HTTPS_PROXY` configures the shared PayamSMS, Candoo, Bale, Rubika, and Splus
+provider transport. `SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY` configures only the
+OpenAI client. A non-empty explicit proxy overrides the standard environment
+proxy on that transport. Empty, whitespace-only, and case-insensitive `null`
+values mean no explicit proxy; the default Go transport then continues to honor
+`HTTP_PROXY`, `HTTPS_PROXY`, their lowercase forms, and `NO_PROXY`/`no_proxy`.
+
+Explicit proxy URLs must be absolute and use `http`, `https`, or `socks5`.
+Invalid non-empty standard or explicit proxy URLs fail configuration or client
+initialization instead of surfacing later as provider request errors. Proxy
+credentials are redacted from test-send logs and omitted from parser errors.
+The beta Compose file passes standard proxy variables through with empty
+defaults and supplies internal application, PostgreSQL, and Redis hosts in the
+default `NO_PROXY` bypass list.
 
 ## Production scheduler ownership
 
@@ -89,12 +106,23 @@ The checked-in production workflow requires the following `.env.beta` values:
 
 ```env
 CAMPAIGN_EXECUTION_ENABLED=false
+CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED=true
+CAMPAIGN_DELIVERY_RATE_MONITOR_SCHEDULE=02:00
+CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED=true
+CAMPAIGN_CLICK_INTEGRITY_MONITOR_SCHEDULE=03:00
+CAMPAIGN_MONITOR_LOOKBACK_DAYS=5
+CAMPAIGN_DELIVERY_RATE_THRESHOLD=0.8
+CAMPAIGN_MONITOR_NOTIFICATION_MAX_ATTEMPTS=3
+CAMPAIGN_MONITOR_NOTIFICATION_RETRY_DELAY=1s
+CAMPAIGN_MONITOR_JOB_TIMEOUT=15m
 SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED=true
 SMART_TARGETING_TEST_SAMPLING_SCHEDULER_ENABLED=true
 SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED=true
 # Default is 1. Increase only after verifying PostgreSQL can sustain concurrent audience scans.
 SMART_TARGETING_TEST_SAMPLING_MAX_PARALLEL_RUNS=1
 TAG_TEST_PERFORMANCE_SCHEDULER_ENABLED=true
+CLICK_RATE_SCHEDULER_ENABLED=true
+CAMPAIGN_AUDIENCE_REPORT_SCHEDULER_ENABLED=true
 BUNDLE_ACTION_FILE_SCHEDULER_ENABLED=true
 CAMPAIGN_REFUND_RECONCILIATION_SCHEDULER_ENABLED=true
 SMART_TAG_EVALUATION_ENABLED=true
@@ -102,6 +130,14 @@ SMART_TAG_EVALUATION_SCHEDULER_ENABLED=true
 SMART_TAG_EVALUATION_DAILY_LIMIT_PER_CUSTOMER=2
 CAMPAIGN_MESSAGE_SEND_MOCK_ENABLED=false
 ```
+
+Both campaign monitors are independent of `CAMPAIGN_EXECUTION_ENABLED`. The API
+owns them exclusively; the isolated worker and staging campaign worker explicitly
+disable them. Each run selects the single Tehran calendar day
+`CAMPAIGN_MONITOR_LOOKBACK_DAYS` before the run date. A delivery rate below
+`CAMPAIGN_DELIVERY_RATE_THRESHOLD` or any click-integrity discrepancy triggers an
+administrator warning. Ambiguous provider notification outcomes require manual
+reconciliation rather than automatic resending.
 
 `scripts/deploy-campaign-scheduler-beta.sh` derives a private worker from the
 running API container and overrides those responsibilities:
@@ -112,8 +148,21 @@ running API container and overrides those responsibilities:
 | `yamata-campaign-scheduler-beta` | on | off | off | off |
 
 The capacity, Test-sampling, and execution-calculation switches are independent.
-Existing `.env.beta` files are not updated when `env.template` changes; explicitly
-enable the bundle action-file scheduler in them and redeploy the API.
+The API is also the sole click-rate scheduler owner; the isolated campaign
+worker explicitly disables it. The staging Compose overlay follows the same
+ownership rule. PostgreSQL serializes click-rate batches and validates the
+cursor across accidental overlaps, but this is not lifetime leader election;
+keep one designated scheduler owner.
+The application default for `CLICK_RATE_SCHEDULER_INTERVAL` is `2m`; the
+production Compose stack supplies `1m`. Each run processes at most
+`CLICK_RATE_SCHEDULER_MAX_BATCHES_PER_RUN` batches (default `100`) of
+`CLICK_RATE_SCHEDULER_BATCH_SIZE` ID positions (default `5000`), and each
+batch is bounded by `CLICK_RATE_SCHEDULER_JOB_TIMEOUT` (default `30s`). The
+Backfill is partial until the scheduler reports completion, so do not treat
+click counts or rates as complete immediately after migration `0173`.
+Existing `.env.beta` files are not updated when `env.template` changes;
+explicitly enable the audience-report, bundle action-file, and refund
+reconciliation schedulers in them and redeploy the API.
 When either of the latter switches is omitted, it inherits the capacity switch
 for backward compatibility; set both explicitly in production. The API also
 owns campaign-audience report generation, bundle action-file processing, refund
@@ -122,6 +171,11 @@ because they use its persistent data volumes or central scheduling state. Test
 sampling has one worker by default. Set
 `SMART_TARGETING_TEST_SAMPLING_MAX_PARALLEL_RUNS=2` only after confirming that
 PostgreSQL has headroom for two simultaneous large audience scans.
+
+`CAMPAIGN_REFUND_RECONCILIATION_ELIGIBILITY_DELAY` is `96h` in the current
+template and Compose stack. It intentionally exceeds the latest scheduled
+non-Candoo delivery-status poll (88 hours), so zero-delivery refunds cannot be
+reconciled while a provider outcome is still pending.
 
 This prevents two processes from claiming the same job family. Run
 `scripts/deploy-production-beta.sh` after any image or environment change;

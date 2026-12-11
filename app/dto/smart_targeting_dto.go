@@ -31,7 +31,14 @@ type ListSmartTargetingTagsRequest struct {
 	CustomerID   uint
 	BundleID     uint
 	CampaignUUID string
-	Search       string
+	// SelectedCampaignUUID supplies campaign context to the bundle-scoped list
+	// without restricting the tag list by itself. The campaign must belong to
+	// the customer and to the requested bundle.
+	SelectedCampaignUUID string
+	// UsedInCampaignOnly restricts the bundle-scoped list to tags saved in the
+	// SelectedCampaignUUID selection. It requires a campaign UUID.
+	UsedInCampaignOnly bool
+	Search             string
 	// Capacity, when present, returns only tags whose capacity is strictly
 	// greater than this value. A pointer keeps an omitted filter distinct from
 	// a zero-capacity threshold.
@@ -43,9 +50,10 @@ type ListSmartTargetingTagsRequest struct {
 }
 
 // SmartTargetingTagItem is one selectable tag row. Evaluated bundles expose
-// the tag metadata and score explanation captured by their latest completed
-// evaluation. Unevaluated bundles expose live tag metadata and nil evaluation
-// fields. Nullable CTR values mean that those metrics are not yet available.
+// fit scores and score explanations from their latest completed evaluation,
+// while tag metadata always reflects the live tag catalog. Unevaluated bundles
+// expose live tag metadata and nil evaluation fields. Nullable CTR values mean
+// that those metrics are not yet available.
 type SmartTargetingTagItem struct {
 	TagID uint `json:"tag_id"`
 	// TagName               string   `json:"tag_name"`
@@ -64,13 +72,23 @@ type SmartTargetingTagItem struct {
 	TotalTestDeliveredCount *int64   `json:"total_test_delivered_count"`
 	TotalTestClickCount     *int64   `json:"total_test_click_count"`
 
-	// Campaign-specific fields are populated only by the campaign-scoped tag
-	// endpoint and remain null before a report has been prepared.
+	// Campaign-specific report fields are populated by the campaign-scoped tag
+	// endpoint. They remain null before that Campaign's report has been
+	// prepared.
 	SelectedCount   *int64   `json:"selected_count"`
 	SentCount       *int64   `json:"sent_count"`
 	DeliveredCount  *int64   `json:"delivered_count"`
 	ClickCount      *int64   `json:"click_count"`
 	TestCampaignCTR *float64 `json:"test_campaign_ctr"`
+
+	// raw counts
+	TotalOverallSelectedCount     *int64 `json:"total_overall_selected_count"`
+	TotalOverallDeliveredCount    *int64 `json:"total_overall_delivered_count"`
+	TotalOverallClickCount        *int64 `json:"total_overall_click_count"`
+	TestActionCount               *int64 `json:"test_action_count"`
+	TestEligibleDeliveredCount    *int64 `json:"test_eligible_delivered_count"`
+	OverallActionCount            *int64 `json:"overall_action_count"`
+	OverallEligibleDeliveredCount *int64 `json:"overall_eligible_delivered_count"`
 
 	// OverallAvgCTR is Bundle-scoped across attributable Test and Execution
 	// Campaigns and remains null when no attributed audience has been delivered.
@@ -82,11 +100,22 @@ type SmartTargetingTagItem struct {
 	// tag to at least one audience in a running, interrupted, executed, or
 	// expired campaign for this bundle. Both Test and Execution phases count.
 	UsedInBundle bool `json:"used_in_bundle"`
-	Selected     bool `json:"selected"`
+	// Selected reports saved membership in the campaign supplying the current
+	// list context and is false when that context is absent.
+	Selected bool `json:"selected"`
+	// UsedInCampaign matches Selected: both derive from saved selection
+	// membership. It does not imply scheduler attribution.
+	UsedInCampaign bool `json:"used_in_campaign"`
+	// AttributedAudienceCount counts persisted scheduler attributions for the
+	// campaign, bundle, and tag across Test and Execution records. It remains
+	// zero for selected tags that have not yet been attributed.
+	AttributedAudienceCount int64 `json:"attributed_audience_count"`
 }
 
 // SmartTargetingSelectionSummary describes the complete selection, not only
-// the tags visible on the current page.
+// the tags visible on the current page. SelectedRawCapacity sums the live
+// audience count of selected tags available in the bundle's tag list, regardless
+// of search, filters, or pagination.
 type SmartTargetingSelectionSummary struct {
 	SelectedTagCount    int64 `json:"selected_tag_count"`
 	SelectedRawCapacity int64 `json:"selected_raw_capacity"`

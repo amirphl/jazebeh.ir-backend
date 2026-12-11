@@ -46,6 +46,8 @@ py-ai/                 Offline/auxiliary Python tooling for audiences and tags
 
 `main.go` wires configuration, logging, Sentry, PostgreSQL, Redis, repositories, business flows, handlers, routes, campaign schedulers, and the metrics server.
 
+See the [Graphify setup guide](docs/graphify.md) to generate and browse a local code graph.
+
 ## Requirements
 
 - Go 1.26.x. The module declares `go 1.26.0` and `toolchain go1.26.2`.
@@ -153,7 +155,7 @@ Note: `make run-dev-simple` currently expects `scripts/run-dev.sh`, which is not
 ## Database Migrations
 
 Migrations live in `migrations/`; the current schema head is
-`0166_create_campaign_audience_report_jobs.sql`. The intended aggregate files are:
+`0183_create_campaign_monitoring.sql`. The intended aggregate files are:
 
 - `migrations/run_all_up.sql`
 - `migrations/run_all_down.sql`
@@ -170,7 +172,7 @@ The Makefile wraps the same aggregate up script after exporting `DB_HOST`, `DB_P
 make migrate
 ```
 
-The schema includes customers, account types, sessions, audit logs, bundles, campaigns, bundle audience selections, audience scores, smart-tag evaluation runs/events/attempts/batches/results, processed campaign rows, platform-scoped message status jobs and results, short links, audience caches, wallets, transactions, payment requests, deposit receipts, crypto payments, tickets, media, admins, bots, line numbers, pricing tables, platform settings, and access-control requests.
+The schema includes customers, account types, sessions, audit logs, bundles, campaigns, bundle audience selections, globally blocked audiences, audience scores, smart-tag evaluation runs/events/attempts/batches/results, processed campaign rows, campaign monitor evaluations and click discrepancies, platform-scoped message status jobs and results, short links, audience caches, wallets, transactions, payment requests, deposit receipts, crypto payments, tickets, media, admins, bots, line numbers, pricing tables, platform settings, and access-control requests.
 
 ## API Overview
 
@@ -254,8 +256,18 @@ When `CAMPAIGN_EXECUTION_ENABLED=true`, the app starts scheduler workers for:
 - Rubika
 - Soroush Plus
 - PayamSMS balance monitoring (when `PAYAM_BALANCE_MONITOR_ENABLED=true`)
+- Candoo balance monitoring (when `CANDOO_BALANCE_MONITOR_ENABLED=true`)
 
 Schedulers poll ready campaigns through the internal bot API, fetch audience data, send through the configured provider clients, create sent-message rows, enqueue status checks, update processed campaign statistics, and notify configured admins on notable failures.
+
+PayamSMS status jobs process at most 50 tracking IDs per request. Each successful
+batch requires exactly one result per requested ID and commits its status results
+and remaining IDs together; retries resume with the remaining IDs. An empty
+cursor can indicate that statistics publication is still pending. For these jobs,
+`campaign_status_jobs.tracking_ids` is a
+work cursor, not a complete historical list. Provider-status reports should keep
+the default inclusion of sent SMS rows; see
+[`docs/changes/payam-status-batch-progress.md`](docs/changes/payam-status-batch-progress.md).
 
 For local API development, set `CAMPAIGN_EXECUTION_ENABLED=false` unless you intentionally want the workers to call provider and bot endpoints.
 
@@ -266,6 +278,16 @@ The PayamSMS balance monitor runs immediately and then every
 `PAYAM_BALANCE_MONITOR_THRESHOLD_TOMANS` (default `100000000`). Repeated
 warnings double their delay up to `PAYAM_BALANCE_MONITOR_MAX_ALERT_INTERVAL`
 (default `1h`) and reset once the balance recovers.
+
+The Candoo balance monitor uses the same alerting behavior. It posts to
+`CANDOO_SMS_BASE_URL/api/v3.0.1/balance` with `CANDOO_SMS_API_KEY` and treats the
+plain integer response as Rials. `CANDOO_BALANCE_MONITOR_ENABLED` defaults to
+`CANDOO_SMS_ENABLED`; polling defaults to `5m`, the low-balance threshold to
+`100000000` Tomans, and the maximum alert delay to `1h`. Override these with
+`CANDOO_BALANCE_MONITOR_INTERVAL`, `CANDOO_BALANCE_MONITOR_THRESHOLD_TOMANS`,
+and `CANDOO_BALANCE_MONITOR_MAX_ALERT_INTERVAL`.
+
+Campaign delivery-rate and click-integrity monitors are also independent of campaign execution. They default to enabled and run daily at `02:00` and `03:00` Asia/Tehran in the API process only. `CAMPAIGN_MONITOR_LOOKBACK_DAYS` selects the previous Tehran day at that offset (default `5`), and `CAMPAIGN_DELIVERY_RATE_THRESHOLD` defaults to `0.8`. Notification retries and job timeout use the remaining `CAMPAIGN_MONITOR_*` settings. Production and staging explicitly disable both monitors in campaign-execution workers.
 
 Smart-tag evaluation is independent of campaign execution. When both `SMART_TAG_EVALUATION_ENABLED=true` and `SMART_TAG_EVALUATION_SCHEDULER_ENABLED=true`, a bounded-concurrency worker claims queued bundle evaluations and processes persona analysis and tag-score batches through the configured OpenAI-compatible Responses API.
 
