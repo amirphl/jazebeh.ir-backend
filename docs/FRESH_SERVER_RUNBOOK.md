@@ -201,6 +201,28 @@ docker build -f docker/Dockerfile.production -t yamata-no-orochi .
 docker build -f docker/cert-monitor/Dockerfile -t yamata-cert-monitor-beta docker/cert-monitor
 ```
 
+If the backend build reports `WARNING: fetching ... APKINDEX.tar.gz` followed
+by packages reported as unavailable, check access to the Alpine repositories
+from both the host and a container. The package errors can be a consequence of
+the failed index downloads:
+
+```bash
+curl -Iv --connect-timeout 10 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz
+docker run --rm alpine:3.22 wget -S -O /dev/null https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz
+docker run --rm alpine:3.22 wget -S -O /dev/null https://dl-cdn.alpinelinux.org/alpine/v3.22/community/x86_64/APKINDEX.tar.gz
+```
+
+The builder also needs access to Alpine 3.23 repositories and Go module
+servers. If the host succeeds but the container fails, investigate Docker's
+DNS, bridge networking, firewall, or proxy settings. If both fail, investigate
+the host's DNS, outbound HTTPS connectivity, and proxy. On a Linux Docker host,
+the following build can help isolate a bridge-network problem; it uses the
+host network for build steps and does not repair the underlying network:
+
+```bash
+docker build --network=host -f docker/Dockerfile.production -t yamata-no-orochi .
+```
+
 For the frontend image, because this repo does not contain its source:
 
 - either `docker pull <registry>/yamata-frontend-beta:<tag>`
