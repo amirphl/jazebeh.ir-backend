@@ -151,6 +151,18 @@ func TestSchedulerDeploymentInheritsProductionConfigEnvironmentVariables(t *test
 	if !strings.Contains(string(schedulerDeployment), "EXTERNAL_SHORTLINK_ENABLED=false\n") {
 		t.Fatal("scheduler deployment must disable EXTERNAL_SHORTLINK_ENABLED")
 	}
+	if _, isOverridden := overridden["CLICK_RATE_SCHEDULER_ENABLED"]; !isOverridden ||
+		!strings.Contains(string(schedulerDeployment), "CLICK_RATE_SCHEDULER_ENABLED=false\n") ||
+		!strings.Contains(string(schedulerDeployment), "MAIN_CLICK_RATE_SETTING=\"$(source_env_value CLICK_RATE_SCHEDULER_ENABLED)\"") ||
+		!strings.Contains(string(schedulerDeployment), "\"${MAIN_CLICK_RATE_SETTING,,}\" == \"true\"") {
+		t.Fatal("click-rate scheduler must run only in the API container")
+	}
+	if _, isOverridden := overridden["SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED"]; !isOverridden ||
+		!strings.Contains(string(schedulerDeployment), "SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED=false\n") ||
+		!strings.Contains(string(schedulerDeployment), "MAIN_EXECUTION_CALCULATION_SETTING=\"$(source_env_value SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED)\"") ||
+		!strings.Contains(string(schedulerDeployment), "\"${MAIN_EXECUTION_CALCULATION_SETTING,,}\" == \"true\"") {
+		t.Fatal("Smart Targeting execution calculation must run only in the API container")
+	}
 	if !strings.Contains(string(schedulerDeployment), "[[ -n \"$expected\" && \"$expected\" != \\#* ]] || continue") {
 		t.Fatal("scheduler deployment must ignore comments while verifying its Docker env file")
 	}
@@ -161,6 +173,16 @@ func TestSchedulerDeploymentInheritsProductionConfigEnvironmentVariables(t *test
 		!strings.Contains(string(schedulerDeployment), "\"${MAIN_REFUND_SETTING,,}\" == \"true\"") ||
 		!strings.Contains(string(schedulerDeployment), "CAMPAIGN_REFUND_RECONCILIATION_SCHEDULER_ENABLED=false\n") {
 		t.Fatal("scheduler deployment must keep refund reconciliation in the API container")
+	}
+	for _, scheduler := range []string{
+		"CAMPAIGN_AUDIENCE_REPORT_SCHEDULER_ENABLED",
+		"BUNDLE_ACTION_FILE_SCHEDULER_ENABLED",
+	} {
+		if _, isOverridden := overridden[scheduler]; !isOverridden ||
+			!strings.Contains(string(schedulerDeployment), scheduler+"=false\n") ||
+			!strings.Contains(string(schedulerDeployment), "source_env_value "+scheduler) {
+			t.Fatalf("scheduler deployment must keep %s in the API container", scheduler)
+		}
 	}
 	missing := make(map[string]struct{})
 	for _, match := range productionConfigEnvCallPattern.FindAllStringSubmatch(string(productionConfig), -1) {
@@ -187,6 +209,65 @@ func TestSchedulerDeploymentInheritsProductionConfigEnvironmentVariables(t *test
 	}
 	sort.Strings(variables)
 	t.Fatalf("scheduler deployment does not preserve production configuration environment variables: %s", strings.Join(variables, ", "))
+}
+
+func TestSchedulerDeploymentDisablesCampaignReview(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("resolve test file path")
+	}
+	script, err := os.ReadFile(filepath.Join(filepath.Dir(testFile), "..", "scripts", "deploy-campaign-scheduler-beta.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), `$1 !~ /^CAMPAIGN_REVIEW_/`) {
+		t.Fatal("scheduler must exclude review settings inherited from the API")
+	}
+	if strings.Contains(string(script), "CAMPAIGN_REVIEW_CONFIG_SOURCE") {
+		t.Fatal("scheduler must not mount review configuration")
+	}
+}
+
+func TestCampaignReviewPreviewUsesGenericAPIProxyDefaults(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("resolve test file path")
+	}
+	root := filepath.Join(filepath.Dir(testFile), "..")
+	for _, name := range []string{"yamata-beta.conf", "staging.conf.template"} {
+		path := filepath.Join(root, "docker", "nginx", "sites-available", name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents := string(data)
+		previewRoute := regexp.MustCompile(`location ~ \^/api/v1/campaigns/\[\^/\]\+/test-send\$`)
+		if previewRoute.MatchString(contents) {
+			t.Fatalf("%s must let /test-send use the generic API proxy defaults", name)
+		}
+		catchAll := regexp.MustCompile(`(?s)location ~ \^/api/ \{([^}]*)\}`).FindStringSubmatch(contents)
+		if len(catchAll) != 2 {
+			t.Fatalf("%s is missing the generic API proxy route", name)
+		}
+		if strings.Contains(catchAll[1], "proxy_read_timeout") || strings.Contains(catchAll[1], "proxy_send_timeout") {
+			t.Fatalf("%s changes the existing generic API proxy timeout", name)
+		}
+	}
+}
+
+func TestCampaignReviewBundleMountAllowsMissingHostDirectory(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("resolve test file path")
+	}
+	compose, err := os.ReadFile(filepath.Join(filepath.Dir(testFile), "..", "docker-compose.beta.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := string(compose)
+	if !strings.Contains(contents, "source: ${CAMPAIGN_REVIEW_CONFIG_DIR:-/etc/yamata/campaign-review}\n        target: /etc/yamata/campaign-review\n        read_only: true\n        bind:\n          create_host_path: true") {
+		t.Fatal("production review bundle mount must create a missing host directory and remain read-only")
+	}
 }
 
 func sourceEnvironmentKeys(pattern *regexp.Regexp, source []byte) map[string]struct{} {
@@ -257,11 +338,108 @@ func TestLoadSchedulerConfigReadsTagTestPerformanceSettings(t *testing.T) {
 	}
 }
 
+func TestLoadSchedulerConfigReadsPlatformBatchSendConcurrency(t *testing.T) {
+	t.Setenv("BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY", "2")
+	t.Setenv("RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY", "3")
+	t.Setenv("SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY", "4")
+
+	cfg := loadSchedulerConfig()
+	if cfg.BaleCampaignBatchSendConcurrency != 2 ||
+		cfg.RubikaCampaignBatchSendConcurrency != 3 ||
+		cfg.SplusCampaignBatchSendConcurrency != 4 {
+		t.Fatalf("platform batch concurrency = Bale:%d Rubika:%d Splus:%d, want 2/3/4",
+			cfg.BaleCampaignBatchSendConcurrency,
+			cfg.RubikaCampaignBatchSendConcurrency,
+			cfg.SplusCampaignBatchSendConcurrency,
+		)
+	}
+}
+
+func TestPlatformBatchSendConcurrencyDefaultsToOne(t *testing.T) {
+	for _, key := range []string{
+		"BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY",
+		"RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY",
+		"SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY",
+	} {
+		t.Setenv(key, "")
+	}
+	cfg := loadSchedulerConfig()
+	if cfg.BaleCampaignBatchSendConcurrency != 1 ||
+		cfg.RubikaCampaignBatchSendConcurrency != 1 ||
+		cfg.SplusCampaignBatchSendConcurrency != 1 {
+		t.Fatalf("platform batch concurrency defaults = Bale:%d Rubika:%d Splus:%d, want 1/1/1",
+			cfg.BaleCampaignBatchSendConcurrency,
+			cfg.RubikaCampaignBatchSendConcurrency,
+			cfg.SplusCampaignBatchSendConcurrency,
+		)
+	}
+}
+
+func TestLoadSchedulerConfigReadsClickRateSettings(t *testing.T) {
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "true")
+	t.Setenv("CLICK_RATE_SCHEDULER_INTERVAL", "37s")
+	t.Setenv("CLICK_RATE_SCHEDULER_BATCH_SIZE", "777")
+	t.Setenv("CLICK_RATE_SCHEDULER_MAX_BATCHES_PER_RUN", "13")
+	t.Setenv("CLICK_RATE_SCHEDULER_JOB_TIMEOUT", "11s")
+
+	cfg := loadSchedulerConfig()
+	if !cfg.ClickRateSchedulerEnabled ||
+		cfg.ClickRateSchedulerInterval != 37*time.Second ||
+		cfg.ClickRateSchedulerBatchSize != 777 ||
+		cfg.ClickRateSchedulerMaxBatchesPerRun != 13 ||
+		cfg.ClickRateSchedulerJobTimeout != 11*time.Second {
+		t.Fatalf("click rate scheduler config = %+v", cfg)
+	}
+}
+
+func TestClickRateSchedulerEnabledByDefault(t *testing.T) {
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "")
+	if !loadSchedulerConfig().ClickRateSchedulerEnabled {
+		t.Fatal("click rate scheduler must be enabled by default")
+	}
+	t.Setenv("CLICK_RATE_SCHEDULER_ENABLED", "false")
+	if loadSchedulerConfig().ClickRateSchedulerEnabled {
+		t.Fatal("explicit false must disable the click rate scheduler")
+	}
+}
+
 func TestValidateProductionConfigRejectsInvalidSMSBatchSendConcurrency(t *testing.T) {
 	cfg := &ProductionConfig{Scheduler: SchedulerConfig{SMSCampaignBatchSendConcurrency: 6}}
 	err := ValidateProductionConfig(cfg)
 	if err == nil || !strings.Contains(err.Error(), "SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY") {
 		t.Fatalf("validation error = %v, want SMS batch concurrency range failure", err)
+	}
+}
+
+func TestValidateProductionConfigRejectsInvalidPlatformBatchSendConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		key   string
+		apply func(*SchedulerConfig)
+	}{
+		{name: "Bale", key: "BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY", apply: func(cfg *SchedulerConfig) {
+			cfg.BaleCampaignBatchSendConcurrency = 6
+		}},
+		{name: "Rubika", key: "RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY", apply: func(cfg *SchedulerConfig) {
+			cfg.RubikaCampaignBatchSendConcurrency = 6
+		}},
+		{name: "Splus", key: "SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY", apply: func(cfg *SchedulerConfig) {
+			cfg.SplusCampaignBatchSendConcurrency = 6
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schedulerCfg := SchedulerConfig{
+				SMSCampaignBatchSendConcurrency:    1,
+				BaleCampaignBatchSendConcurrency:   1,
+				RubikaCampaignBatchSendConcurrency: 1,
+				SplusCampaignBatchSendConcurrency:  1,
+			}
+			tc.apply(&schedulerCfg)
+			err := ValidateProductionConfig(&ProductionConfig{Scheduler: schedulerCfg})
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("validation error = %v, want %s range failure", err, tc.key)
+			}
+		})
 	}
 }
 
@@ -316,6 +494,40 @@ func TestLoadSchedulerConfigReadsPayamBalanceMonitorSettings(t *testing.T) {
 	}
 	if cfg.PayamBalanceMonitorMaxAlertInterval != 3*time.Hour {
 		t.Fatalf("PayamBalanceMonitorMaxAlertInterval = %s, want 3h", cfg.PayamBalanceMonitorMaxAlertInterval)
+	}
+}
+
+func TestLoadSchedulerConfigReadsCandooBalanceMonitorSettings(t *testing.T) {
+	t.Setenv("CANDOO_BALANCE_MONITOR_ENABLED", "false")
+	t.Setenv("CANDOO_BALANCE_MONITOR_INTERVAL", "19m")
+	t.Setenv("CANDOO_BALANCE_MONITOR_THRESHOLD_TOMANS", "987654321")
+	t.Setenv("CANDOO_BALANCE_MONITOR_MAX_ALERT_INTERVAL", "4h")
+
+	cfg := loadSchedulerConfig()
+	if cfg.CandooBalanceMonitorEnabled {
+		t.Fatal("CandooBalanceMonitorEnabled = true, want false")
+	}
+	if cfg.CandooBalanceMonitorInterval != 19*time.Minute {
+		t.Fatalf("CandooBalanceMonitorInterval = %s, want 19m", cfg.CandooBalanceMonitorInterval)
+	}
+	if cfg.CandooBalanceMonitorThresholdTomans != 987654321 {
+		t.Fatalf("CandooBalanceMonitorThresholdTomans = %d, want 987654321", cfg.CandooBalanceMonitorThresholdTomans)
+	}
+	if cfg.CandooBalanceMonitorMaxAlertInterval != 4*time.Hour {
+		t.Fatalf("CandooBalanceMonitorMaxAlertInterval = %s, want 4h", cfg.CandooBalanceMonitorMaxAlertInterval)
+	}
+}
+
+func TestCandooBalanceMonitorDefaultsToCandooSMSState(t *testing.T) {
+	t.Setenv("CANDOO_SMS_ENABLED", "true")
+	t.Setenv("CANDOO_BALANCE_MONITOR_ENABLED", "")
+	if !loadSchedulerConfig().CandooBalanceMonitorEnabled {
+		t.Fatal("CandooBalanceMonitorEnabled = false, want Candoo SMS default true")
+	}
+
+	t.Setenv("CANDOO_BALANCE_MONITOR_ENABLED", "false")
+	if loadSchedulerConfig().CandooBalanceMonitorEnabled {
+		t.Fatal("CandooBalanceMonitorEnabled = true, want explicit false")
 	}
 }
 
@@ -539,6 +751,23 @@ func TestValidateProductionConfigRejectsOverflowingPayamBalanceThreshold(t *test
 	}
 }
 
+func TestValidateProductionConfigRejectsInvalidCandooBalanceMonitorSettings(t *testing.T) {
+	cfg := &ProductionConfig{Scheduler: SchedulerConfig{
+		CampaignExecutionEnabled:            true,
+		CandooBalanceMonitorEnabled:         true,
+		CandooBalanceMonitorThresholdTomans: 922_337_203_685_477_581,
+	}}
+	err := ValidateProductionConfig(cfg)
+	if err == nil {
+		t.Fatal("invalid Candoo balance-monitor configuration unexpectedly passed validation")
+	}
+	for _, want := range []string{"CANDOO_SMS_API_KEY", "CANDOO_BALANCE_MONITOR_THRESHOLD_TOMANS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("validation error %q does not include %q", err, want)
+		}
+	}
+}
+
 func TestValidateProductionConfigRejectsNonpositiveSmartTagDailyLimit(t *testing.T) {
 	cfg := &ProductionConfig{SmartTagEvaluation: SmartTagEvaluationConfig{
 		Enabled:               true,
@@ -547,6 +776,62 @@ func TestValidateProductionConfigRejectsNonpositiveSmartTagDailyLimit(t *testing
 	err := ValidateProductionConfig(cfg)
 	if err == nil || !strings.Contains(err.Error(), "SMART_TAG_EVALUATION_DAILY_LIMIT_PER_CUSTOMER") {
 		t.Fatalf("validation error = %v, want daily-limit validation failure", err)
+	}
+}
+
+func TestValidateProductionConfigRejectsIncompleteCampaignReviewAI(t *testing.T) {
+	cfg := &ProductionConfig{CampaignReview: CampaignReviewConfig{AI: CampaignReviewAIConfig{Enabled: true}}}
+
+	err := campaignReviewDiagnosticsError(cfg)
+	if err == nil {
+		t.Fatal("validation error = nil, want campaign review validation failures")
+	}
+	for _, want := range []string{
+		"CAMPAIGN_REVIEW_AI_SYSTEM_PROMPT",
+		"CAMPAIGN_REVIEW_OPENAI_MODEL",
+		"CAMPAIGN_REVIEW_OPENAI_TIMEOUT",
+		"CAMPAIGN_REVIEW_OPENAI_MAX_OUTPUT_TOKENS",
+		"CAMPAIGN_REVIEW_AI_MAX_EXPLANATION_CHARS",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("validation error %q does not include %q", err, want)
+		}
+	}
+}
+
+func TestValidateProductionConfigAcceptsConfiguredCampaignReviewAI(t *testing.T) {
+	cfg := &ProductionConfig{MockExternal: true, CampaignReview: CampaignReviewConfig{AI: CampaignReviewAIConfig{
+		Enabled:             true,
+		SystemPrompt:        "Review this campaign.",
+		MaxExplanationChars: 500,
+		OpenAI: SmartTagOpenAIConfig{
+			Model:           "review-model",
+			Timeout:         time.Minute,
+			MaxOutputTokens: 500,
+		},
+	}}}
+
+	err := campaignReviewDiagnosticsError(cfg)
+	if err != nil && strings.Contains(err.Error(), "CAMPAIGN_REVIEW") {
+		t.Fatalf("validation error = %v, want no campaign review failures", err)
+	}
+}
+
+func TestValidateProductionConfigSkipsDisabledCampaignReviewAI(t *testing.T) {
+	err := campaignReviewDiagnosticsError(&ProductionConfig{})
+	if err != nil && strings.Contains(err.Error(), "CAMPAIGN_REVIEW") {
+		t.Fatalf("validation error = %v, want the disabled stage to skip validation", err)
+	}
+}
+
+func TestCampaignReviewTransportRequiresExplicitValidValue(t *testing.T) {
+	t.Setenv("APP_ENV", "staging")
+	cfg := &ProductionConfig{MockExternal: true, CampaignReview: CampaignReviewConfig{AI: CampaignReviewAIConfig{
+		Enabled: true, Transport: "smtp", SystemPrompt: "valid prompt", MaxExplanationChars: 100,
+		OpenAI: SmartTagOpenAIConfig{Model: "mock", Timeout: time.Minute, MaxOutputTokens: 100},
+	}}}
+	if got := CampaignReviewDiagnostics(cfg, nil, nil); len(got) == 0 || !strings.Contains(got[0].Message, "CAMPAIGN_REVIEW_AI_TRANSPORT") {
+		t.Fatalf("diagnostics = %+v, want invalid transport diagnostic", got)
 	}
 }
 
@@ -621,4 +906,87 @@ func TestValidateExternalShortLinkConfig(t *testing.T) {
 	if errors := validateExternalShortLinkConfig(invalidOrigin); len(errors) != 1 || !strings.Contains(errors[0], "origin URL") {
 		t.Fatalf("invalid origin errors = %v, want one origin URL error", errors)
 	}
+}
+
+func TestAppBetaComposePassesStandardProxyEnvironment(t *testing.T) {
+	compose, err := os.ReadFile(filepath.Join("..", "docker-compose.beta.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(compose)
+	for _, expected := range []string{
+		"HTTP_PROXY: ${HTTP_PROXY:-}",
+		"HTTPS_PROXY: ${HTTPS_PROXY:-}",
+		"http_proxy: ${http_proxy:-}",
+		"https_proxy: ${https_proxy:-}",
+		"NO_PROXY:",
+		"no_proxy:",
+	} {
+		if !strings.Contains(content, expected) {
+			t.Errorf("docker-compose.beta.yml is missing %q", expected)
+		}
+	}
+	if strings.Contains(content, "HTTPS_PROXY: ''") {
+		t.Fatal("docker-compose.beta.yml must not force HTTPS_PROXY empty")
+	}
+}
+
+func TestNormalizeHTTPProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", " http://proxy.example:8080 ")
+	t.Setenv("HTTPS_PROXY", "null")
+	t.Setenv("http_proxy", "  ")
+	t.Setenv("https_proxy", "NULL")
+
+	if err := normalizeHTTPProxyEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := os.Getenv("HTTP_PROXY"); got != "http://proxy.example:8080" {
+		t.Fatalf("HTTP_PROXY = %q, want trimmed proxy URL", got)
+	}
+	for _, key := range []string{"HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if value, present := os.LookupEnv(key); present {
+			t.Errorf("%s = %q, want unset", key, value)
+		}
+	}
+}
+
+func TestNormalizeHTTPProxyEnvironmentRejectsInvalidValue(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "proxy.example:8080")
+	if err := normalizeHTTPProxyEnvironment(); err == nil || !strings.Contains(err.Error(), "HTTPS_PROXY is invalid") {
+		t.Fatalf("normalizeHTTPProxyEnvironment() error = %v, want invalid HTTPS_PROXY", err)
+	}
+}
+
+func TestGetOptionalEnvHTTPProxy(t *testing.T) {
+	for _, value := range []string{"", "  ", "null", "NULL"} {
+		t.Setenv("TEST_HTTP_PROXY", value)
+		if got := getOptionalEnvHTTPProxy("TEST_HTTP_PROXY"); got != nil {
+			t.Errorf("getOptionalEnvHTTPProxy(%q) = %q, want nil", value, *got)
+		}
+	}
+	t.Setenv("TEST_HTTP_PROXY", " http://proxy.example:8080 ")
+	got := getOptionalEnvHTTPProxy("TEST_HTTP_PROXY")
+	if got == nil || *got != "http://proxy.example:8080" {
+		t.Fatalf("getOptionalEnvHTTPProxy() = %v, want trimmed proxy URL", got)
+	}
+}
+
+func TestValidateProductionConfigRejectsInvalidProxies(t *testing.T) {
+	t.Run("IR HTTPS proxy", func(t *testing.T) {
+		err := ValidateProductionConfig(&ProductionConfig{MockExternal: true, IRHTTPSProxy: "proxy.example:8080"})
+		if err == nil || !strings.Contains(err.Error(), "IR_HTTPS_PROXY is invalid") {
+			t.Fatalf("ValidateProductionConfig() error = %v, want invalid IR_HTTPS_PROXY", err)
+		}
+	})
+
+	t.Run("OpenAI HTTP proxy", func(t *testing.T) {
+		proxy := "ftp://proxy.example:21"
+		cfg := &ProductionConfig{MockExternal: true}
+		cfg.SmartTagEvaluation.OpenAI.HTTPProxy = &proxy
+		err := ValidateProductionConfig(cfg)
+		if err == nil || !strings.Contains(err.Error(), "SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY is invalid") {
+			t.Fatalf("ValidateProductionConfig() error = %v, want invalid OpenAI proxy", err)
+		}
+	})
 }

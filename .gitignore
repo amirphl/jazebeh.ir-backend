@@ -51,6 +51,17 @@ config.production.json
 deployments/environments/*/
 !deployments/environments/.gitkeep
 
+# Private campaign-review runtime bundle (tracked examples and development
+# fixtures stay in Git)
+config/campaign-review/policy.json
+config/campaign-review/prohibited-phrases.txt
+config/campaign-review/system-prompt.txt
+config/campaign-review/*.private.*
+config/campaign-review/policy.development.json
+config/campaign-review/system-prompt.development.txt
+config/campaign-review/prohibited-phrases.development.txt
+config/campaign-review/policy.development.json
+
 # Security and Secrets
 *.pem
 *.key
@@ -156,6 +167,9 @@ monitoring/
 # Cache directories
 .cache/
 *.cache
+
+# Graphify installation, cache, and generated graph
+/graphify-out/
 
 # Local development
 .local/
@@ -285,6 +299,7 @@ py-ai/tag-extraction/jobs_by_category.json
 audience-spec-backups/
 audience-tag-activity-report.json
 data/
+queries.jsonl
 
 scripts/update-audience-spec.sh
 .gocache/

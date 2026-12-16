@@ -292,23 +292,17 @@ func (h *CampaignHandler) GetSmartTargetingTestSamplingByID(c fiber.Ctx) error {
 
 // CampaignHandler handles campaign-related HTTP requests
 type CampaignHandler struct {
-	campaignFlow       businessflow.CampaignFlow
-	smartTargetingFlow businessflow.SmartTargetingFlow
-	capacityFlow       businessflow.SmartTargetingCapacityFlow
-	actionFlow         businessflow.BundleActionFlow
-	reportJobFlow      businessflow.CampaignAudienceReportJobFlow
-	validator          *validator.Validate
+	campaignFlow              businessflow.CampaignFlow
+	smartTargetingFlow        businessflow.SmartTargetingFlow
+	capacityFlow              businessflow.SmartTargetingCapacityFlow
+	actionFlow                businessflow.BundleActionFlow
+	reportJobFlow             businessflow.CampaignAudienceReportJobFlow
+	campaignReviewTestTimeout time.Duration
+	validator                 *validator.Validate
 }
 
 func (h *CampaignHandler) ErrorResponse(c fiber.Ctx, statusCode int, message, errorCode string, details any) error {
-	return c.Status(statusCode).JSON(dto.APIResponse{
-		Success: false,
-		Message: message,
-		Error: dto.ErrorDetail{
-			Code:    errorCode,
-			Details: details,
-		},
-	})
+	return errorResponse(c, statusCode, message, errorCode, details)
 }
 
 func (h *CampaignHandler) SuccessResponse(c fiber.Ctx, statusCode int, message string, data any) error {
@@ -326,14 +320,16 @@ func NewCampaignHandler(
 	capacityFlow businessflow.SmartTargetingCapacityFlow,
 	actionFlow businessflow.BundleActionFlow,
 	reportJobFlow businessflow.CampaignAudienceReportJobFlow,
+	campaignReviewTestTimeout time.Duration,
 ) *CampaignHandler {
 	handler := &CampaignHandler{
-		campaignFlow:       campaignFlow,
-		smartTargetingFlow: smartTargetingFlow,
-		capacityFlow:       capacityFlow,
-		actionFlow:         actionFlow,
-		reportJobFlow:      reportJobFlow,
-		validator:          validator.New(),
+		campaignFlow:              campaignFlow,
+		smartTargetingFlow:        smartTargetingFlow,
+		capacityFlow:              capacityFlow,
+		actionFlow:                actionFlow,
+		reportJobFlow:             reportJobFlow,
+		campaignReviewTestTimeout: campaignReviewTestTimeout,
+		validator:                 validator.New(),
 	}
 
 	// Setup custom validations
@@ -519,8 +515,7 @@ func (h *CampaignHandler) GetCampaignActionMetrics(c fiber.Ctx) error {
 // @Produce json
 // @Security BearerAuth
 // @Param uuid path string true "Owned campaign UUID" format(uuid)
-// @Param request body dto.StartSmartTargetingCapacityCalculationRequest false "Score-class selection; omitted reuses the campaign
-// selection, with an empty campaign selection meaning A, B, and C"
+// @Param request body dto.StartSmartTargetingCapacityCalculationRequest false "Score classes; omitted uses campaign selection, or A/B/C when empty"
 // @Success 202 {object} dto.APIResponse{data=dto.SmartTargetingCapacityCalculationResponse}
 // @Router /api/v1/campaigns/{uuid}/smart-targeting/capacity-calculations [post]
 func (h *CampaignHandler) StartSmartTargetingCapacityCalculation(c fiber.Ctx) error {
@@ -653,8 +648,8 @@ func (h *CampaignHandler) GetSmartTargetingCapacityCalculationByID(c fiber.Ctx) 
 // complete selected_tag_ids set across all pages, and the complete selection capacity summary. A tag is scheduler-used only when an
 // audience attribution exists for a running, interrupted, executed, or expired campaign; both Test and Execution phases count. Execution
 // Campaigns default to Test CTR descending, then persona-fit score descending, then database order. When the bundle has current score rows,
-// tag names, display titles, personas, capacities, fit scores, and score explanations come from that completed evaluation snapshot.
-// Otherwise active live tags are returned and evaluation fields are null.
+// fit scores and score explanations come from that completed evaluation snapshot while names, display titles, personas, and capacities are
+// read from the live tag catalog. Otherwise active live tags are returned and evaluation fields are null.
 // @Tags Campaigns
 // @Produce json
 // @Security BearerAuth
@@ -713,31 +708,41 @@ func (h *CampaignHandler) ListSmartTargetingTags(c fiber.Ctx) error {
 	return h.SuccessResponse(c, fiber.StatusOK, "Smart Targeting tags retrieved successfully", res)
 }
 
-// ListBundleSmartTargetingTags returns available tags before campaign creation.
+// ListBundleSmartTargetingTags returns the bundle tag table, optionally scoped to a campaign.
 // @Summary List bundle Smart Targeting tags
 // @Description Returns a page of tags for an owned bundle before a campaign exists, including whether each tag was scheduler-used in an
 // operational campaign of the bundle, materialized Bundle/tag Test totals and CTR, plus Bundle/tag overall CTR. A tag is scheduler-used
 // only when an audience attribution exists for a running, interrupted, executed, or expired campaign; both Test and Execution phases count.
-// When current score rows exist, their tag and score snapshots are authoritative; otherwise the endpoint falls back to active live tags
-// with null evaluation fields. selected_tag_ids and the selection summary are empty; submit chosen IDs with campaign creation.
+// When selected_campaign_uuid is supplied the rows also report that campaign's saved selection and the number of audiences the scheduler
+// attributed to the tag, and the response carries the complete selected_tag_ids set plus the selection capacity summary. Setting
+// used_in_campaign=true returns only tags saved in that campaign's selection and requires selected_campaign_uuid. Without campaign
+// context, per-campaign selection state is empty and only the row-level used_in_campaign flag is available; submit chosen IDs with
+// campaign creation. When current score rows exist, fit scores and score explanations come from that completed evaluation snapshot while
+// names, display titles, personas, and capacities are read from the live tag catalog; otherwise the endpoint falls back to active live
+// tags with null evaluation fields.
 // @Tags Bundles
 // @Produce json
 // @Security BearerAuth
 // @Param id path int true "Owned bundle ID" minimum(1)
+// @Param selected_campaign_uuid query string false "Owned campaign UUID that scopes selection state, attribution counts, and the used_in_campaign filter" format(uuid)
+// @Param used_in_campaign query boolean false "Return only tags saved in the selected campaign's selection; requires selected_campaign_uuid"
 // @Param search query string false "Case-insensitive tag name or display-title search (maximum 200 characters)"
 // @Param capacity query integer false "Return tags with capacity strictly greater than this value" minimum(0)
+// @Param min_bundle_persona_fit_score query number false "Return tags with bundle persona fit score greater than or equal to this value" minimum(0) maximum(100)
+// @Param min_test_phase_avg_ctr query number false "Return tags with Test phase average CTR greater than or equal to this value (ratio from 0 to 1)" minimum(0) maximum(1)
+// @Param min_overall_avg_ctr query number false "Return tags with overall average CTR greater than or equal to this value (ratio from 0 to 1)" minimum(0) maximum(1)
 // @Param sort_by query string false "Sort field. bundle_persona_fit_score requires a completed bundle evaluation."
 // Enums(tag_capacity,bundle_persona_fit_score,test_phase_avg_ctr,overall_avg_ctr)
 // @Param sort_direction query string false "Sort direction" Enums(asc,desc)
 // @Param page query int false "Page number" default(1) minimum(1)
 // @Param page_size query int false "Items per page; limit is accepted as a backward-compatible alias" default(20) minimum(1) maximum(100)
 // @Param limit query int false "Backward-compatible alias for page_size; ignored when page_size is supplied" minimum(1) maximum(100)
-// @Success 200 {object} dto.APIResponse{data=dto.ListSmartTargetingTagsResponse} "Available tag page"
-// @Failure 400 {object} dto.APIResponse "Invalid bundle ID, capacity, pagination, search, or sort; persona score unavailable"
+// @Success 200 {object} dto.APIResponse{data=dto.ListSmartTargetingTagsResponse} "Tag page and selection state for the optional campaign"
+// @Failure 400 {object} dto.APIResponse "Invalid bundle ID, campaign UUID, used_in_campaign, capacity, pagination, search, or sort; campaign from another bundle; persona score unavailable"
 // @Failure 401 {object} dto.APIResponse "Authentication required"
-// @Failure 403 {object} dto.APIResponse "Bundle belongs to another customer"
-// @Failure 404 {object} dto.APIResponse "Bundle not found"
-// @Failure 500 {object} dto.APIResponse "Tag or evaluation lookup failed"
+// @Failure 403 {object} dto.APIResponse "Bundle or selected campaign belongs to another customer"
+// @Failure 404 {object} dto.APIResponse "Bundle or selected campaign not found"
+// @Failure 500 {object} dto.APIResponse "Tag, evaluation, or selection lookup failed"
 // @Router /api/v1/bundles/{id}/smart-targeting/tags [get]
 func (h *CampaignHandler) ListBundleSmartTargetingTags(c fiber.Ctx) error {
 	customerID, ok := c.Locals("customer_id").(uint)
@@ -764,11 +769,31 @@ func (h *CampaignHandler) ListBundleSmartTargetingTags(c fiber.Ctx) error {
 	if err != nil {
 		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid capacity", "INVALID_CAPACITY", nil)
 	}
+	minBundlePersonaFitScore, err := parseOptionalFloat64Query(c.Query("min_bundle_persona_fit_score"))
+	if err != nil {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid min_bundle_persona_fit_score", "INVALID_MIN_BUNDLE_PERSONA_FIT_SCORE", nil)
+	}
+	minTestPhaseAvgCTR, err := parseOptionalFloat64Query(c.Query("min_test_phase_avg_ctr"))
+	if err != nil {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid min_test_phase_avg_ctr", "INVALID_MIN_TEST_PHASE_AVG_CTR", nil)
+	}
+	minOverallAvgCTR, err := parseOptionalFloat64Query(c.Query("min_overall_avg_ctr"))
+	if err != nil {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid min_overall_avg_ctr", "INVALID_MIN_OVERALL_AVG_CTR", nil)
+	}
+	usedInCampaignOnly, err := parseOptionalBoolQuery(c.Query("used_in_campaign"))
+	if err != nil {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid used_in_campaign", "INVALID_USED_IN_CAMPAIGN", nil)
+	}
 	ctx, cancel := h.createRequestContextWithTimeout(c, "/api/v1/bundles/:id/smart-targeting/tags", 30*time.Second)
 	defer cancel()
 	res, err := h.smartTargetingFlow.ListBundleTags(ctx, &dto.ListSmartTargetingTagsRequest{
 		CustomerID: customerID, BundleID: uint(bundleID), Search: c.Query("search"),
-		Capacity: capacity, SortBy: c.Query("sort_by"), SortDirection: c.Query("sort_direction"), Page: page, PageSize: pageSize,
+		Capacity: capacity, MinBundlePersonaFitScore: minBundlePersonaFitScore,
+		MinTestPhaseAvgCTR: minTestPhaseAvgCTR, MinOverallAvgCTR: minOverallAvgCTR,
+		SortBy: c.Query("sort_by"), SortDirection: c.Query("sort_direction"),
+		SelectedCampaignUUID: c.Query("selected_campaign_uuid"), UsedInCampaignOnly: usedInCampaignOnly,
+		Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		return h.handleCampaignFlowError(
@@ -802,6 +827,33 @@ func parseOptionalNonNegativeInt64Query(value string) (*int64, error) {
 		return nil, errors.New("invalid non-negative integer")
 	}
 	return &parsed, nil
+}
+
+func parseOptionalFloat64Query(value string) (*float64, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return nil, errors.New("invalid finite number")
+	}
+	return &parsed, nil
+}
+
+// parseOptionalBoolQuery parses an optional boolean query parameter. An
+// absent value defaults to false; anything other than a case-insensitive
+// true/false is rejected so that typos cannot silently disable a filter.
+func parseOptionalBoolQuery(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return false, nil
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, errors.New("invalid boolean")
+	}
 }
 
 // maxPageForSmartTargetingOffset returns the greatest page whose zero-based
@@ -1517,12 +1569,9 @@ func (h *CampaignHandler) CalculateCampaignCostV2(c fiber.Ctx) error {
 // @Produce json
 // @Param page query int true "Page number"
 // @Param limit query int true "Items per page (max 100)"
-// @Param orderby query string false "Order by
-// (newest|oldest|phase_test_first|phase_execution_first|highest_click_rate|lowest_click_rate|schedule_at_asc|schedule_at_desc)"
-// default(newest)
+// @Param orderby query string false "Campaign ordering" default(newest) Enums(newest,oldest,phase_test_first,phase_execution_first,highest_click_rate,lowest_click_rate,schedule_at_asc,schedule_at_desc)
 // @Param title query string false "Filter by title (contains)"
-// @Param status query string false "Filter by status
-// (initiated|in-progress|waiting-for-approval|approved|rejected|running|executed|expired|cancelled|cancelled-by-admin)"
+// @Param status query string false "Filter by campaign status"
 // @Success 200 {object} dto.APIResponse{data=dto.ListCampaignsResponse}
 // @Failure 400 {object} dto.APIResponse "Validation error"
 // @Failure 401 {object} dto.APIResponse "Unauthorized"
@@ -1756,13 +1805,16 @@ func (h *CampaignHandler) GetApprovedRunningSummary(c fiber.Ctx) error {
 	})
 }
 
-// SendCampaignTestMessage attempts best-effort delivery of a single test message to the requested target phone.
+// SendCampaignTestMessage sends a single test message to the requested target phone.
+// With automatic campaign review enabled, the request is claimed by Idempotency-Key,
+// reviewed before provider contact, and delivered at most once.
 // @Summary Send Campaign Test Message
-// @Description Send a best-effort test message for a campaign to a target phone number
+// @Description Send a campaign test message. When review is enabled, provide a unique key of at most 128 characters in the JSON idempotency_key field or Idempotency-Key header. If both are supplied they must match. Reuse the key for retries; successful review is required before delivery.
 // @Tags Campaigns
 // @Accept json
 // @Produce json
 // @Param uuid path string true "Campaign UUID"
+// @Param Idempotency-Key header string false "Unique request key, alternative to JSON idempotency_key (maximum 128 characters)"
 // @Param request body dto.SendCampaignTestMessageRequest true "Campaign test-send target"
 // @Success 200 {object} dto.APIResponse{data=dto.SendCampaignTestMessageResponse}
 // @Failure 400 {object} dto.APIResponse
@@ -1770,8 +1822,11 @@ func (h *CampaignHandler) GetApprovedRunningSummary(c fiber.Ctx) error {
 // @Failure 403 {object} dto.APIResponse
 // @Failure 404 {object} dto.APIResponse
 // @Failure 409 {object} dto.APIResponse
+// @Failure 422 {object} dto.APIResponse
 // @Failure 429 {object} dto.APIResponse
 // @Failure 500 {object} dto.APIResponse
+// @Failure 502 {object} dto.APIResponse
+// @Failure 503 {object} dto.APIResponse
 // @Router /api/v1/campaigns/{uuid}/test-send [post]
 func (h *CampaignHandler) SendCampaignTestMessage(c fiber.Ctx) error {
 	var req dto.SendCampaignTestMessageRequest
@@ -1803,13 +1858,54 @@ func (h *CampaignHandler) SendCampaignTestMessage(c fiber.Ctx) error {
 
 	req.UUID = campaignUUID
 	req.CustomerID = customerID
+	headerKey := strings.TrimSpace(c.Get("Idempotency-Key"))
+	bodyKey := strings.TrimSpace(req.IdempotencyKey)
+	if headerKey != "" && bodyKey != "" && headerKey != bodyKey {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Idempotency keys do not match", "CAMPAIGN_TEST_SEND_IDEMPOTENCY_KEY_INVALID", nil)
+	}
+	if headerKey != "" {
+		req.IdempotencyKey = headerKey
+	} else {
+		req.IdempotencyKey = bodyKey
+	}
 	metadata := businessflow.NewClientMetadata(c.IP(), c.Get("User-Agent"))
 
-	ctx, cancel := h.createRequestContextWithTimeout(c, "/api/v1/campaigns/"+campaignUUID+"/test-send", 30*time.Second)
+	timeout := h.campaignReviewTestTimeout
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := h.createRequestContextWithTimeout(c, "/api/v1/campaigns/"+campaignUUID+"/test-send", timeout)
 	defer cancel()
 	res, err := h.campaignFlow.SendCampaignTestMessage(ctx, &req, metadata)
 	if err != nil {
 		log.Println("Campaign test send failed", err)
+		var previewErr *businessflow.CampaignTestPreviewError
+		if errors.As(err, &previewErr) && previewErr != nil {
+			status := fiber.StatusInternalServerError
+			switch previewErr.Code {
+			case "CAMPAIGN_TEST_SEND_IDEMPOTENCY_KEY_REQUIRED",
+				"CAMPAIGN_TEST_SEND_IDEMPOTENCY_KEY_INVALID",
+				"CAMPAIGN_TEST_SEND_RECIPIENT_INVALID":
+				status = fiber.StatusBadRequest
+			case "CAMPAIGN_TEST_SEND_IDEMPOTENCY_CONFLICT",
+				"CAMPAIGN_TEST_SEND_INPUTS_CHANGED",
+				"CAMPAIGN_TEST_SEND_REVIEW_IN_PROGRESS",
+				"CAMPAIGN_TEST_SEND_DELIVERY_UNCERTAIN":
+				status = fiber.StatusConflict
+			case "CAMPAIGN_TEST_SEND_REVIEW_BLOCKED":
+				status = fiber.StatusUnprocessableEntity
+			case "CAMPAIGN_TEST_SEND_REVIEW_UNAVAILABLE",
+				"CAMPAIGN_TEST_SEND_PREPARATION_FAILED":
+				status = fiber.StatusServiceUnavailable
+			case "CAMPAIGN_TEST_SEND_DELIVERY_FAILED":
+				status = fiber.StatusBadGateway
+			}
+			details := fiber.Map{"review_id": previewErr.ReviewID}
+			if previewErr.FinalResult != "" {
+				details["review_result"] = previewErr.FinalResult
+			}
+			return h.ErrorResponse(c, status, previewErr.Message, previewErr.Code, details)
+		}
 		return h.handleCampaignFlowError(c, err, fiber.StatusInternalServerError, "Campaign test send failed", "CAMPAIGN_TEST_SEND_FAILED")
 	}
 
@@ -2019,6 +2115,7 @@ func (h *CampaignHandler) handleCampaignFlowError(c fiber.Ctx, err error, defaul
 		errors.Is(err, businessflow.ErrSmartTargetingScoreClassesInvalid) ||
 		errors.Is(err, businessflow.ErrSmartTargetingSortInvalid) ||
 		errors.Is(err, businessflow.ErrSmartTargetingScoreUnavailable) ||
+		errors.Is(err, businessflow.ErrSmartTargetingMinimumInvalid) ||
 		errors.Is(err, businessflow.ErrSmartTargetingSearchTooLong) ||
 		errors.Is(err, businessflow.ErrSmartTargetingCountInvalid) ||
 		errors.Is(err, businessflow.ErrCampaignAudienceTargetingMethodInvalid) {
@@ -2027,6 +2124,30 @@ func (h *CampaignHandler) handleCampaignFlowError(c fiber.Ctx, err error, defaul
 			code = businessErr.Code
 		}
 		return h.ErrorResponse(c, fiber.StatusBadRequest, err.Error(), code, nil)
+	}
+	if errors.Is(err, businessflow.ErrSelectedCampaignUUIDRequired) {
+		message, code := businessflow.ErrSelectedCampaignUUIDRequired.Error(), "MISSING_SELECTED_CAMPAIGN_UUID"
+		if businessErr != nil {
+			if businessErr.Message != "" {
+				message = businessErr.Message
+			}
+			if businessErr.Code != "" {
+				code = businessErr.Code
+			}
+		}
+		return h.ErrorResponse(c, fiber.StatusBadRequest, message, code, nil)
+	}
+	if errors.Is(err, businessflow.ErrCampaignBundleMismatch) {
+		message, code := businessflow.ErrCampaignBundleMismatch.Error(), "CAMPAIGN_BUNDLE_MISMATCH"
+		if businessErr != nil {
+			if businessErr.Message != "" {
+				message = businessErr.Message
+			}
+			if businessErr.Code != "" {
+				code = businessErr.Code
+			}
+		}
+		return h.ErrorResponse(c, fiber.StatusBadRequest, message, code, nil)
 	}
 	if errors.Is(err, businessflow.ErrInvalidState) {
 		message, code := "Another request is already in progress", "INVALID_STATE"
@@ -2231,6 +2352,9 @@ func (h *CampaignHandler) handleCampaignFlowError(c fiber.Ctx, err error, defaul
 		return h.ErrorResponse(c, fiber.StatusBadRequest, "At least one level3 option is required", "LEVEL3_REQUIRED", nil)
 	}
 
+	if errors.Is(err, businessflow.ErrCampaignTitleDuplicate) {
+		return h.ErrorResponse(c, fiber.StatusConflict, "Campaign title already exists in this bundle", "CAMPAIGN_TITLE_DUPLICATE", nil)
+	}
 	if businessflow.IsCampaignTitleRequired(err) ||
 		businessflow.IsCampaignContentRequired(err) ||
 		businessflow.IsCampaignLevel1Required(err) ||

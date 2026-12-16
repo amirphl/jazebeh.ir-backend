@@ -30,7 +30,7 @@ waiting-for-approval
 | --- | --- |
 | `CampaignRepository.Count(filter)` | `COUNT(*)` using the same filter to supply total pages. |
 | `CampaignRepository.ByFilter(filter, schedule order, limit, offset)` | Reads the selected campaign projection, preloading customer/account/bundle and omitting large `statistics.trackingResults`. The custom ordering places editable campaigns last, otherwise prioritizes unscheduled/upcoming/past schedules safely even for malformed legacy timestamps. |
-| `CampaignRepository.AggregateClickCountsByCampaignIDs(ids)` | Groups `short_link_clicks` by campaign and counts distinct audience UIDs after excluding test/automated traffic. |
+| Materialized `campaigns.click_count` / `campaigns.click_rate` | Lifetime click counts and click rates folded into the campaign row by the `ClickRateScheduler` (durable cursor over `short_link_clicks.id`, bounded batches). List/detail paths read these instead of aggregating the click table. |
 | `PlatformBasePriceRepository.LatestByPlatform` | Reads the newest base-price history row per platform, cached within the list request. |
 | `TransactionRepository.ByFilter` | For an individual display, locates the finalization freeze transaction and extracts price factors from its immutable metadata when present. |
 
@@ -158,7 +158,7 @@ The queue classifies no refund as complete/no-op, impossible/inconsistent accoun
 | --- | --- |
 | `LockCampaignForUpdate`, `LockBundleForUpdate`, `LockWalletForUpdate` | Explicit row locks used inside transactions to serialize state, recipient allocation, and ledger changes respectively. |
 | `CampaignRepository.ByFilter`, `ByID`, `Count`, `Update`, `MergeStatistics` | Ready/admin lists, locked state rechecks and transitions, metadata-safe statistics updates. |
-| `CampaignRepository.AggregateClickCountsByCampaignIDs` | Distinct human-click reporting aggregate. |
+| Materialized `campaigns.click_count` / `campaigns.click_rate` | Lifetime distinct human-click count maintained by `ClickRateScheduler`; the database derives the rate from the count and current statistics. |
 | `TransactionRepository.ByFilter`, `Save`, `HasCompletedCampaignPartialRefund` | Unique freeze/fee evidence, append-only fee/refund records, and partial-refund idempotency. |
 | `WalletRepository.ByCustomerID`, `GetCurrentBalance`; `BalanceSnapshotRepository.Save` | Finds wallet/latest ledger state and appends the next authoritative balance state. |
 | `CampaignSelectedTagRepository.Validate`, `ListSelected` | Ensures the scheduler receives current valid Smart Targeting tag order. |
@@ -194,7 +194,7 @@ The queue classifies no refund as complete/no-op, impossible/inconsistent accoun
 
 ## Related environment variables
 
-- Delivery scheduling: `CAMPAIGN_EXECUTION_ENABLED`, `CAMPAIGN_EXECUTION_INTERVAL`, `CAMPAIGN_EXECUTION_MAX_PARALLEL_RUNS`, `SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `CAMPAIGN_MESSAGE_SEND_DELAY`, `CAMPAIGN_MESSAGE_SEND_MOCK_ENABLED`
+- Delivery scheduling: `CAMPAIGN_EXECUTION_ENABLED`, `CAMPAIGN_EXECUTION_INTERVAL`, `CAMPAIGN_EXECUTION_MAX_PARALLEL_RUNS`, `SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY`, `CAMPAIGN_MESSAGE_SEND_DELAY`, `CAMPAIGN_MESSAGE_SEND_MOCK_ENABLED`
 - Channel providers: `BALE_API_ACCESS_KEY`, `BALE_PROVIDER`, `BALE_LEGACY_DOMAIN`, `BALE_NAJVA_DOMAIN`, `RUBIKA_TOKEN`, `RUBIKA_SERVICE_ID`, `RUBIKA_BASE_URL`, `SPLUS_BASE_URL`, `CANDOO_SMS_ENABLED`, `CANDOO_SMS_BASE_URL`, `CANDOO_SMS_API_KEY`, `CANDOO_SMS_MESSAGE_TYPE`, `CANDOO_SMS_RETRY_COUNT`, `CANDOO_SMS_VALIDITY_PERIOD`, `CANDOO_SMS_TIMEOUT`, `CANDOO_SMS_MAX_REQUESTS_PER_SECOND`, `CANDOO_SMS_HTTP_MAX_ATTEMPTS`, `CANDOO_SMS_STATUS_MAP`, `PAYAM_SMS_TOKEN_URL`, `PAYAM_SMS_BALANCE_URL`, `PAYAM_SMS_SYSTEM_NAME`, `PAYAM_SMS_USERNAME`, `PAYAM_SMS_PASSWORD`, `PAYAM_SMS_SCOPE`, `PAYAM_SMS_GRANT_TYPE`, `PAYAM_SMS_ROOT_ACCESS_TOKEN`
 - Bot contract: `BOT_USERNAME`, `BOT_PASSWORD`, `BOT_API_DOMAIN`, `BOT_SHORT_LINK_ALLOCATION_TIMEOUT`
 - Customer rejection notification: `MESSAGE_CAMPAIGN_REJECTED_TEMPLATE`

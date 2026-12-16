@@ -5,11 +5,11 @@ The complete ordered procedure is in
 
 | Script | Purpose |
 |---|---|
-| `deploy-beta.sh` | Deploy the Compose API stack; requires API campaign execution to remain disabled |
+| `deploy-beta.sh` | Deploy the Compose API stack; stops writers for migrations and allows the API 120 seconds to shut down |
 | `ensure-openresty-base-image.sh` | Ensures the local, pinned OpenResty base-image alias used by Nginx builds; pulls upstream only when absent |
 | `deploy-production-beta.sh` | Canonical release command; deploys API then recreates isolated campaign workers |
-| `deploy-campaign-scheduler-beta.sh` | Recreates the private, restartable campaign-worker container from the running API environment |
-| `apply-yamata-required-migrations.sh` | Verifies required schema by default; `--repair` explicitly reapplies the restore/repair subset through 0149 |
+| `deploy-campaign-scheduler-beta.sh` | Recreates the private campaign worker from the API environment, verifying API scheduler ownership and disabling API-owned background jobs on the worker |
+| `apply-yamata-required-migrations.sh` | Verifies required schema by default; `--repair` explicitly reapplies the restore/repair subset through 0152 |
 | `restore-yamata-audience-profiles.sh` | Atomically restores an `audience_profiles`-only PostgreSQL 17 plain dump |
 | `audience-profile-csv-import/run-yamata-audience-profiles-csv-import.sh` | Starts the validated, atomic large-CSV audience-profile upsert in a transient systemd unit |
 | `audience-profile-csv-import/monitor-yamata-audience-profiles-csv-import.sh` | Shows the import backend, COPY progress, blockers, and table-maintenance status |
@@ -18,7 +18,7 @@ The complete ordered procedure is in
 | `run-yamata-data-restore.sh` | Starts either large restore in the background with systemd/journal progress |
 | `tune-yamata-restore.sh` | Enables/resets temporary PostgreSQL checkpoint tuning |
 | `check-yamata-certificates.sh` | Validates existing certificate/key files; never issues or renews |
-| `check-yamata-production.sh` | Read-only topology, environment, network, schema, secret-hash, and certificate checks |
+| `check-yamata-production.sh` | Read-only topology, scheduler ownership, environment, network, schema, secret-hash, and certificate checks |
 | `install-yamata-operations.sh` | Installs restore/check helpers in `/usr/local/sbin` |
 | `backup-yamata-audience-profiles.bat` | Creates the Windows PostgreSQL 17 audience-only plain dump |
 | `backup-yamata-scheduler-runtime-data.bat` | Creates the Windows PostgreSQL 17 scheduler-table plain dump |
@@ -33,6 +33,8 @@ Data and repair utilities:
 | `check_campaign_audience_uid_counts.py` | Compares campaign JSONL UID counts with PostgreSQL |
 | `push_campaign_stats.py` | Recalculates and pushes persisted campaign delivery statistics |
 | `recover_sms_campaign_statistics.py` | Read-only-DB recovery for PayamSMS statuses and statistics for the fixed campaigns 935, 944, 945, 943, 937, 933, and 942; preview by default |
+| `export_sms_campaign_provider_statuses.py` | Read-only provider-status export; keep the default inclusion of sent SMS rows because Payam job IDs are reduced as batches complete |
+| `report_sms_campaign_statistics.py` | Read-only provider-status statistics using the same message selection as the export |
 | `push_campaign_fake_stats.py` | Pushes explicit all-failed statistics with a required message-part count |
 | `push_campaign_audience_uids.py` | Resolves and pushes aligned UID/short-code pairs |
 | `export_uid_campaign_participation.py` | Creates private, spreadsheet-safe TorobPay participation CSVs |
@@ -61,8 +63,22 @@ substitution, or unresolved placeholders copied from `env.template`.
 Key rules:
 
 - Keep `CAMPAIGN_EXECUTION_ENABLED=false` in `.env.beta` and the API container.
-- Keep exact-capacity and smart-tag scheduling enabled in the API container;
-  the isolated campaign scheduler overrides both to `false`.
+- Keep Smart Targeting capacity, Test sampling, execution calculation, tag-Test,
+  click-rate, audience-report, bundle-action-file, refund, and smart-tag
+  scheduling enabled in the API container; the isolated campaign scheduler
+  overrides every one to `false`.
+- Keep `CLICK_RATE_SCHEDULER_ENABLED=true` on the API. The deployment scripts
+  reject an explicitly disabled setting, the isolated worker overrides it to
+  `false`, and the production check verifies both containers. Historical click
+  counts remain partial until backfill completes; see the
+  [click-rate flow](../business_flow/SHORT_LINKS_AND_CLICK_RATE_README.md).
+- Keep `CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED=true` and
+  `CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED=true` on the API. They are independent
+  of campaign execution. The isolated worker explicitly disables both, and the
+  production deployment and checker enforce this single-owner split.
+- Stop all click writers before migration `0173` captures its backfill cutoff.
+  The API shutdown window permits its in-memory click buffer to flush; a forced
+  shutdown can still lose buffered events.
 - Keep external short-link sync enabled only in the API container; the isolated
   campaign scheduler always overrides `EXTERNAL_SHORTLINK_ENABLED=false`.
 - Run `deploy-production-beta.sh` after every image or environment change.

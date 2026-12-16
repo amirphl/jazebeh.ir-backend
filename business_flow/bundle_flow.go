@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -480,12 +482,13 @@ func (f *BundleFlowImpl) injectBundleStatistics(ctx context.Context, customerID 
 		agg := aggregates[item.ID]
 		item.Statistics["aggregatedTotalRecords"] = agg.aggregatedTotalRecords
 		item.Statistics["aggregatedTotalSent"] = agg.aggregatedTotalSent
-		// Live click totals are intentionally not calculated while listing
-		// bundles. Calculating them here requires an unbounded aggregate over
-		// short_link_clicks for every historical campaign in the page and can
-		// exceed the request deadline. Leave an existing persisted value intact
-		// rather than replacing it with an inaccurate zero.
-		// item.Statistics["aggregatedTotalClicks"] = agg.aggregatedTotalClicks
+		item.Statistics["aggregatedTotalClicks"] = agg.aggregatedTotalClicks
+		// Always replace any persisted rate, including when no denominator exists.
+		// CTR is the pooled ratio, not an average of campaign rates.
+		item.Statistics["click_rate"] = nil
+		if agg.aggregatedTotalSent > 0 {
+			item.Statistics["click_rate"] = float64(agg.aggregatedTotalClicks) / float64(agg.aggregatedTotalSent)
+		}
 		item.Statistics["totalCampaignsPhaseTest"] = agg.totalCampaignsPhaseTest
 		item.Statistics["totalCampaignsPhaseExecution"] = agg.totalCampaignsPhaseExecution
 		item.Statistics["totalCampaigns"] = agg.totalCampaigns
@@ -503,20 +506,7 @@ func (f *BundleFlowImpl) aggregateBundleStatistics(
 		return out, nil
 	}
 
-	// Do not aggregate short_link_clicks during a bundle list/detail request.
-	// A bundle can contain an unbounded campaign history, so this otherwise
-	// produces a large COUNT(DISTINCT uid) query and blocks the endpoint.
-	//
-	// campaignIDs := make([]uint, 0, len(campaigns))
-	// for _, campaign := range campaigns {
-	// 	if campaign != nil {
-	// 		campaignIDs = append(campaignIDs, campaign.ID)
-	// 	}
-	// }
-	// clickCounts, err := f.campaignRepo.AggregateClickCountsByCampaignIDs(ctx, campaignIDs)
-	// if err != nil {
-	// 	return nil, err
-	// }
+	// Use materialized campaign counts rather than scanning short_link_clicks.
 
 	for _, campaign := range campaigns {
 		if campaign == nil || campaign.BundleID == nil {
@@ -534,10 +524,8 @@ func (f *BundleFlowImpl) aggregateBundleStatistics(
 
 		statsMap := unmarshalStatisticsMap(campaign.Statistics)
 		agg.aggregatedTotalRecords += parseUint64Stat(statsMap, "aggregatedTotalRecords")
-		agg.aggregatedTotalSent += parseUint64Stat(statsMap, "aggregatedTotalSent")
-		// See the disabled live aggregation above. Keep persisted bundle click
-		// totals untouched until reporting is moved to a bounded/cached path.
-		// agg.aggregatedTotalClicks += clickCounts[campaign.ID]
+		agg.aggregatedTotalSent += bundleTotalSent(statsMap)
+		agg.aggregatedTotalClicks += campaign.ClickCount
 
 		out[*campaign.BundleID] = agg
 	}
@@ -597,6 +585,20 @@ func unmarshalStatisticsMap(raw json.RawMessage) map[string]any {
 	return statsMap
 }
 
+// Prefer the current delivery statistic, including an explicit zero. Legacy
+// snapshots may provide only totalSent. Missing, null, or blank current values
+// fall back to that field; unsupported values retain the established zero value.
+func bundleTotalSent(statsMap map[string]any) uint64 {
+	value, present := statsMap["aggregatedTotalSent"]
+	if !present || value == nil {
+		return parseUint64Stat(statsMap, "totalSent")
+	}
+	if text, ok := value.(string); ok && strings.TrimSpace(text) == "" {
+		return parseUint64Stat(statsMap, "totalSent")
+	}
+	return parseUint64Stat(statsMap, "aggregatedTotalSent")
+}
+
 func parseUint64Stat(statsMap map[string]any, key string) uint64 {
 	if statsMap == nil {
 		return 0
@@ -631,6 +633,12 @@ func parseUint64Stat(statsMap map[string]any, key string) uint64 {
 		return uint64(n)
 	case uint64:
 		return n
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0
+		}
+		return uint64(f)
 	case json.Number:
 		f, err := n.Float64()
 		if err != nil || f < 0 {

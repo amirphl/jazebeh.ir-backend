@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amirphl/Yamata-no-Orochi/internal/querylog"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"gorm.io/gorm"
@@ -105,22 +106,30 @@ available_tags.tag_id ASC`, nil
 	default:
 		return "", fmt.Errorf("invalid sort field")
 	}
-	return expression + " " + direction + " NULLS LAST, available_tags.tag_id ASC", nil
+	if sortBy == "bundle_persona_fit_score" {
+		return expression + " " + direction + " NULLS LAST, available_tags.tag_id ASC", nil
+	}
+	return expression + " " + direction + " NULLS LAST, available_tags.bundle_persona_fit_score " + direction + " NULLS LAST, available_tags.tag_id ASC", nil
 }
 
 // availableSmartTagsQuery exposes exactly one coherent tag source per bundle.
 // A completed evaluation snapshot is authoritative when it contains scores;
 // otherwise the query falls back to the active live tag catalog. The fallback
-// is deliberately all-or-nothing so a partial merge cannot combine tag
-// metadata captured at different points in time.
+// is deliberately all-or-nothing so an evaluated bundle never mixes scored and
+// unscored tags.
+//
+// Only evaluation results come from the snapshot. Tag metadata is always read
+// from the live tags row so display titles, personas, and capacities reflect
+// current catalog data without waiting for a new evaluation. A scored tag that
+// has since been deactivated is excluded by the live join in both arms.
 func availableSmartTagsQuery(db *gorm.DB, bundleID uint) *gorm.DB {
 	return db.Table(`(
 		SELECT
 			scores.tag_id,
-			COALESCE(scores.tag_name_snapshot, '') AS tag_name,
-			scores.tag_display_title_snapshot AS tag_display_title,
-			scores.tag_persona_snapshot AS tag_audience_persona,
-			scores.tag_audience_count_snapshot AS tag_audience_count,
+			COALESCE(scored_tags.name, '') AS tag_name,
+			scored_tags.display_title AS tag_display_title,
+			scored_tags.audience_persona AS tag_audience_persona,
+			scored_tags.audience_count AS tag_audience_count,
 			scores.bundle_fit_score AS bundle_persona_fit_score,
 			scores.evaluation_run_id,
 			scores.fit_level,
@@ -163,6 +172,7 @@ func (r *CampaignSelectedTagRepositoryImpl) baseAvailableQuery(
 	bundleID uint,
 	search string,
 	capacity *int64,
+	minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR *float64,
 ) *gorm.DB {
 	query := availableSmartTagsQuery(r.getDB(ctx), bundleID).
 		Joins(`LEFT JOIN tag_test_phase_performance_summaries AS tag_test_summary
@@ -174,6 +184,15 @@ func (r *CampaignSelectedTagRepositoryImpl) baseAvailableQuery(
 	query = applySmartTagSearch(query, search)
 	if capacity != nil {
 		query = query.Where("available_tags.tag_audience_count > ?", *capacity)
+	}
+	if minBundlePersonaFitScore != nil {
+		query = query.Where("available_tags.bundle_persona_fit_score >= ?", *minBundlePersonaFitScore)
+	}
+	if minTestPhaseAvgCTR != nil {
+		query = query.Where("tag_test_summary.test_phase_avg_ctr >= ?", *minTestPhaseAvgCTR)
+	}
+	if minOverallAvgCTR != nil {
+		query = query.Where("tag_overall_summary.overall_avg_ctr >= ?", *minOverallAvgCTR)
 	}
 	return query
 }
@@ -213,27 +232,74 @@ const usedInBundleExpression = `EXISTS (
       AND attributed_campaign.status IN ('running', 'interrupted', 'executed', 'expired')
 ) AS used_in_bundle`
 
+// campaignSelectionExistsFilter is the single parameterized predicate for
+// saved campaign selection state. Callers bind the campaign ID and bundle ID;
+// the tag correlation is always available_tags.tag_id. EXISTS keeps duplicate
+// selection rows from multiplying tag rows, so it is safe both as a projection
+// and as a pre-pagination filter.
+const campaignSelectionExistsFilter = `EXISTS (
+    SELECT 1
+    FROM campaign_selected_tags AS campaign_selection
+    WHERE campaign_selection.campaign_id = ?
+      AND campaign_selection.bundle_id = ?
+      AND campaign_selection.tag_id = available_tags.tag_id
+)`
+
+// campaignAttributedAudienceCountExpression counts persisted scheduler
+// attributions for one campaign, bundle, and tag. It deliberately applies no
+// phase or campaign-status restriction because Test and Execution records both
+// describe scheduler use. The scalar subquery cannot multiply tag rows, and a
+// campaign ID of zero returns zero when the read has no campaign context.
+const campaignAttributedAudienceCountExpression = `(
+    SELECT COUNT(*)
+    FROM campaign_audience_tag_attributions AS campaign_attribution
+    WHERE campaign_attribution.campaign_id = ?
+      AND campaign_attribution.bundle_id = ?
+      AND campaign_attribution.assigned_tag_id = available_tags.tag_id
+) AS attributed_audience_count`
+
+// applyCampaignSelectionFilter restricts a tag query to tags saved in the
+// campaign selection. Note that saving a selection does not require the
+// campaign to have run, so drafts are included.
+func applyCampaignSelectionFilter(query *gorm.DB, campaignID, bundleID uint, usedInCampaignOnly bool) *gorm.DB {
+	if !usedInCampaignOnly {
+		return query
+	}
+	return query.Where(campaignSelectionExistsFilter, campaignID, bundleID)
+}
+
 func (r *CampaignSelectedTagRepositoryImpl) ListAvailable(
 	ctx context.Context,
 	bundleID, campaignID uint,
 	search string,
 	capacity *int64,
+	minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR *float64,
+	usedInCampaignOnly bool,
 	sortBy, sortDirection string,
 	limit, offset int,
-) ([]*models.SmartTargetingTagRow, int64, error) {
+) (rows []*models.SmartTargetingTagRow, total int64, err error) {
 	order, err := smartTagOrder(sortBy, sortDirection)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	countQuery := r.baseAvailableQuery(ctx, bundleID, search, capacity)
-	var total int64
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("CampaignSelectedTag.ListAvailable", time.Since(start), err, "", "")
+	}()
+
+	countQuery := applyCampaignSelectionFilter(
+		r.baseAvailableQuery(ctx, bundleID, search, capacity, minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR),
+		campaignID,
+		bundleID,
+		usedInCampaignOnly,
+	)
 	if err := countQuery.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	rows := make([]*models.SmartTargetingTagRow, 0)
-	query := r.listAvailableRowsQuery(ctx, bundleID, campaignID, search, capacity, order)
+	rows = make([]*models.SmartTargetingTagRow, 0)
+	query := r.listAvailableRowsQuery(ctx, bundleID, campaignID, search, capacity, minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR, order, usedInCampaignOnly)
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
@@ -249,14 +315,26 @@ func (r *CampaignSelectedTagRepositoryImpl) ListAvailable(
 // listAvailableRowsQuery contains the projection shared by production reads
 // and SQL-shape tests. It intentionally does not add pagination so callers
 // can apply a limit and offset without changing the selected fields.
+// | Metric | Calculation | Raw columns |
+// | `test_phase_avg_ctr` | Test clicks ÷ test deliveries | `total_test_click_count`, `total_test_delivered_count` |
+// | `overall_avg_ctr` | Overall clicks ÷ overall deliveries | `total_click_count`, `total_delivered_count` |
+// | `test_phase_avg_atr` | Test actions ÷ eligible test deliveries | `test_action_count`, `test_eligible_delivered_count` |
+// | `overall_avg_atr` | Overall actions ÷ eligible deliveries | `overall_action_count`, `overall_eligible_delivered_count` |
 func (r *CampaignSelectedTagRepositoryImpl) listAvailableRowsQuery(
 	ctx context.Context,
 	bundleID, campaignID uint,
 	search string,
 	capacity *int64,
+	minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR *float64,
 	order string,
+	usedInCampaignOnly bool,
 ) *gorm.DB {
-	query := r.baseAvailableQuery(ctx, bundleID, search, capacity).
+	query := applyCampaignSelectionFilter(
+		r.baseAvailableQuery(ctx, bundleID, search, capacity, minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR),
+		campaignID,
+		bundleID,
+		usedInCampaignOnly,
+	).
 		Select(`available_tags.tag_id,
                  available_tags.tag_name,
                  available_tags.tag_display_title,
@@ -267,6 +345,9 @@ func (r *CampaignSelectedTagRepositoryImpl) listAvailableRowsQuery(
                  available_tags.fit_level,
                  available_tags.relation_type,
                  available_tags.reason,
+				 tag_overall_summary.total_selected_count AS total_overall_selected_count,
+				 tag_overall_summary.total_delivered_count AS total_overall_delivered_count,
+				 tag_overall_summary.total_click_count AS total_overall_click_count,
                  tag_test_summary.test_phase_avg_ctr,
                  tag_test_summary.total_test_selected_count,
                  tag_test_summary.total_test_sent_count,
@@ -278,15 +359,21 @@ func (r *CampaignSelectedTagRepositoryImpl) listAvailableRowsQuery(
                  campaign_test_performance.click_count,
 				 campaign_test_performance.test_campaign_ctr,
 				 tag_overall_summary.overall_avg_ctr,
-				 action_tag_metrics.test_phase_avg_atr,
+				 action_tag_metrics.test_action_count,
+				 action_tag_metrics.test_eligible_delivered_count,
+				 action_tag_metrics.overall_action_count,
+				 action_tag_metrics.overall_eligible_delivered_count,
+				 action_tag_metrics.test_phase_avg_atr, 
 				 action_tag_metrics.overall_avg_atr,
 				 `+usedInBundleExpression+`,
-                 EXISTS (
-                     SELECT 1 FROM campaign_selected_tags AS selected
-                     WHERE selected.campaign_id = ?
-                       AND selected.bundle_id = ?
-	                       AND selected.tag_id = available_tags.tag_id
-				 ) AS selected`, bundleID, campaignID, bundleID)
+                 `+campaignSelectionExistsFilter+` AS selected,
+                 `+campaignSelectionExistsFilter+` AS used_in_campaign,
+                 `+campaignAttributedAudienceCountExpression,
+			bundleID,
+			campaignID, bundleID,
+			campaignID, bundleID,
+			campaignID, bundleID,
+		)
 	query = applyCampaignTestPerformance(query, campaignID, bundleID)
 	query = applyActionTagMetrics(query, bundleID).
 		Order(order)
@@ -304,19 +391,24 @@ func (r *CampaignSelectedTagRepositoryImpl) ListAvailableTagIDs(
 		return nil, err
 	}
 	var ids []uint
-	query := applyActionTagMetrics(r.baseAvailableQuery(ctx, bundleID, search, nil), bundleID).Select("available_tags.tag_id").Order(order)
+	query := applyActionTagMetrics(r.baseAvailableQuery(ctx, bundleID, search, nil, nil, nil, nil), bundleID).Select("available_tags.tag_id").Order(order)
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
-	if err := query.Scan(&ids).Error; err != nil {
+	start := time.Now()
+	err = query.Scan(&ids).Error
+	querylog.LogQuery("CampaignSelectedTag.ListAvailableTagIDs", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	return ids, nil
 }
 
 func (r *CampaignSelectedTagRepositoryImpl) ListSelected(ctx context.Context, campaignID uint) ([]*models.CampaignSelectedTag, error) {
+	start := time.Now()
 	rows := make([]*models.CampaignSelectedTag, 0)
 	err := orderedCampaignSelectedTagsQuery(r.getDB(ctx), campaignID).Find(&rows).Error
+	querylog.LogQuery("CampaignSelectedTag.ListSelected", time.Since(start), err, "", "")
 	return rows, err
 }
 
@@ -324,22 +416,40 @@ func orderedCampaignSelectedTagsQuery(db *gorm.DB, campaignID uint) *gorm.DB {
 	return db.Where("campaign_id = ?", campaignID).Order("selection_order ASC, id ASC")
 }
 
+// campaignSelectedTagSummaryQuery reads the persisted selection size and its
+// raw capacity from the live tags row rather than the per-selection snapshot so
+// the summary matches the capacities shown by the tag-list endpoints.
+func campaignSelectedTagSummaryQuery(db *gorm.DB, campaignID uint) *gorm.DB {
+	return db.Table("campaign_selected_tags AS selected").
+		Joins(`LEFT JOIN tags AS live_tags ON live_tags.id = selected.tag_id
+			AND live_tags.is_active = TRUE
+			AND (EXISTS (SELECT 1 FROM current_bundle_tag_scores AS scores
+				WHERE scores.bundle_id = selected.bundle_id AND scores.tag_id = selected.tag_id)
+			OR NOT EXISTS (SELECT 1 FROM current_bundle_tag_scores AS scores
+				JOIN tags AS scored_tags ON scored_tags.id = scores.tag_id AND scored_tags.is_active = TRUE
+				WHERE scores.bundle_id = selected.bundle_id))`).
+		Select("COUNT(*) AS selected_tag_count, COALESCE(SUM(live_tags.audience_count), 0) AS selected_raw_capacity").
+		Where("selected.campaign_id = ?", campaignID)
+}
+
 func (r *CampaignSelectedTagRepositoryImpl) Summary(ctx context.Context, campaignID uint) (*models.CampaignSelectedTagSummary, error) {
+	start := time.Now()
 	var summary models.CampaignSelectedTagSummary
-	err := r.getDB(ctx).Model(&models.CampaignSelectedTag{}).
-		Select("COUNT(*) AS selected_tag_count, COALESCE(SUM(tag_audience_count_snapshot), 0) AS selected_raw_capacity").
-		Where("campaign_id = ?", campaignID).
-		Scan(&summary).Error
+	err := campaignSelectedTagSummaryQuery(r.getDB(ctx), campaignID).Scan(&summary).Error
+	querylog.LogQuery("CampaignSelectedTag.Summary", time.Since(start), err, "", "")
 	return &summary, err
 }
 
 func (r *CampaignSelectedTagRepositoryImpl) Validate(ctx context.Context, campaignID, bundleID uint) error {
 	var total int64
-	if err := r.getDB(ctx).Model(&models.CampaignSelectedTag{}).Where("campaign_id = ?", campaignID).Count(&total).Error; err != nil {
+	start := time.Now()
+	err := r.getDB(ctx).Model(&models.CampaignSelectedTag{}).Where("campaign_id = ?", campaignID).Count(&total).Error
+	querylog.LogQuery("CampaignSelectedTag.Validate", time.Since(start), err, "", "")
+	if err != nil {
 		return err
 	}
 	var valid int64
-	err := r.getDB(ctx).Table("campaign_selected_tags AS selected").
+	err = r.getDB(ctx).Table("campaign_selected_tags AS selected").
 		Where(
 			"selected.campaign_id = ? AND selected.bundle_id = ? AND selected.tag_id IN (?)",
 			campaignID,
@@ -360,8 +470,12 @@ func (r *CampaignSelectedTagRepositoryImpl) Replace(
 	ctx context.Context,
 	campaignID, bundleID, selectedByCustomerID uint,
 	tagIDs []uint,
-) error {
+) (err error) {
 	db := r.getDB(ctx)
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("CampaignSelectedTag.Replace", time.Since(start), err, "", "")
+	}()
 	var campaign models.Campaign
 	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "bundle_id", "status", "spec").First(&campaign, campaignID).Error; err != nil {
 		return err
@@ -487,7 +601,10 @@ func buildCampaignSelectedTagRows(
 
 func (r *CampaignSelectedTagRepositoryImpl) Clear(ctx context.Context, campaignID uint) error {
 	db := r.getDB(ctx)
-	if err := db.Where("campaign_id = ?", campaignID).Delete(&models.CampaignSelectedTag{}).Error; err != nil {
+	start := time.Now()
+	err := db.Where("campaign_id = ?", campaignID).Delete(&models.CampaignSelectedTag{}).Error
+	querylog.LogQuery("CampaignSelectedTag.Clear", time.Since(start), err, "", "")
+	if err != nil {
 		return err
 	}
 	return invalidateCampaignSmartTargetingTestPreview(db, campaignID)

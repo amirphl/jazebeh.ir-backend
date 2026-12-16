@@ -24,11 +24,7 @@ func NewLineNumberHandler(flow businessflow.LineNumberFlow) LineNumberHandlerInt
 }
 
 func (h *LineNumberHandler) ErrorResponse(c fiber.Ctx, statusCode int, message, errorCode string, details any) error {
-	return c.Status(statusCode).JSON(dto.APIResponse{
-		Success: false,
-		Message: message,
-		Error:   dto.ErrorDetail{Code: errorCode, Details: details},
-	})
+	return errorResponse(c, statusCode, message, errorCode, details)
 }
 
 func (h *LineNumberHandler) SuccessResponse(c fiber.Ctx, statusCode int, message string, data any) error {
@@ -37,6 +33,7 @@ func (h *LineNumberHandler) SuccessResponse(c fiber.Ctx, statusCode int, message
 
 // ListActive returns active line numbers for customers
 // @Summary List Active Line Numbers
+// @Description Returns each active line's usage_type (advertising or own_users) and price factor.
 // @Tags Line Numbers
 // @Produce json
 // @Success 200 {object} dto.APIResponse{data=dto.ListActiveLineNumbersResponse}

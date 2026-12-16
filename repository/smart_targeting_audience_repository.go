@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/amirphl/Yamata-no-Orochi/internal/querylog"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
@@ -23,8 +25,8 @@ const (
 
 // SmartTargetingAudienceQuery is the immutable eligibility contract supplied
 // to one capacity, Test-preview, or Execution-selection operation. Every
-// query in this repository applies the same Bundle-consumption exclusions;
-// callers should build it from the campaign's current or persisted snapshot,
+// query in this repository applies the same global blocked-audience and
+// Bundle-consumption exclusions; callers should build it from the campaign's current or persisted snapshot,
 // never from partially updated request fields.
 type SmartTargetingAudienceQuery struct {
 	// BundleID scopes consumed-audience, reservation, and exclusion checks.
@@ -82,8 +84,8 @@ type SmartTargetingAudienceRepository interface {
 }
 
 // SmartTargetingAudienceCapacity separates the tag-union size before Bundle
-// consumption exclusions (RawUniqueCount) from the usable size after those
-// exclusions and any requested score-class filter (EligibleUniqueCount).
+// consumption exclusions but after global blocking (RawUniqueCount) from the
+// usable size after those exclusions and any requested score-class filter (EligibleUniqueCount).
 type SmartTargetingAudienceCapacity struct {
 	RawUniqueCount      int64 `gorm:"column:raw_unique_count"`
 	EligibleUniqueCount int64 `gorm:"column:eligible_unique_count"`
@@ -111,9 +113,9 @@ func (r *smartTargetingAudienceRepository) getDB(ctx context.Context) *gorm.DB {
 }
 
 // smartTargetingEligiblePopulationBaseCTE defines the smallest shared
-// population: profiles matching the selected-tag union, reachable by delivery,
-// and not already consumed, reserved, committed, or explicitly excluded in
-// this Bundle. Keep its bind order synchronized with
+// population: unblocked profiles matching the selected-tag union, reachable by
+// delivery, and not already consumed, reserved, committed, or explicitly excluded
+// in this Bundle. Keep its bind order synchronized with
 // smartTargetingEligiblePopulationArgs.
 //
 // It intentionally selects only ID and score; capacity and percentile queries
@@ -126,6 +128,11 @@ WITH tagged_population AS (
       AND ap.phone_number IS NOT NULL
       AND BTRIM(ap.phone_number) <> ''
       AND (?::boolean OR ap.color = ANY(?::text[]))
+      AND NOT EXISTS (
+          SELECT 1
+          FROM blocked_audiences AS blocked
+          WHERE blocked.audience_id = ap.id
+      )
 ), candidate_population AS (
     SELECT tagged.*
     FROM tagged_population AS tagged
@@ -178,6 +185,11 @@ WITH tagged_population AS (
       AND ap.phone_number IS NOT NULL
       AND BTRIM(ap.phone_number) <> ''
       AND (?::boolean OR ap.color = ANY(?::text[]))
+      AND NOT EXISTS (
+          SELECT 1
+          FROM blocked_audiences AS blocked
+          WHERE blocked.audience_id = ap.id
+      )
 ), candidate_population AS (
     SELECT tagged.*
     FROM tagged_population AS tagged
@@ -297,7 +309,9 @@ func (r *smartTargetingAudienceRepository) CalculateCapacity(
 		sql := smartTargetingEligiblePopulationBaseCTE + `
 SELECT (SELECT COUNT(*) FROM tagged_population) AS raw_unique_count,
        (SELECT COUNT(*) FROM candidate_population) AS eligible_unique_count`
+		start := time.Now()
 		err := r.getDB(ctx).Raw(sql, smartTargetingEligiblePopulationArgs(query)...).Scan(&capacity).Error
+		querylog.LogQuery("SmartTargetingAudience.CalculateCapacity", time.Since(start), err, "", "")
 		return &capacity, err
 	}
 	sql := smartTargetingClassifiedEligiblePopulationCTE + `
@@ -306,7 +320,9 @@ SELECT (SELECT COUNT(*) FROM tagged_population) AS raw_unique_count,
 FROM classified`
 	args := append(smartTargetingEligiblePopulationArgs(query),
 		smartTargetingSelectsAllScoreClasses(query.ScoreClasses), pq.Array(query.ScoreClasses))
+	start := time.Now()
 	err := r.getDB(ctx).Raw(sql, args...).Scan(&capacity).Error
+	querylog.LogQuery("SmartTargetingAudience.CalculateCapacity", time.Since(start), err, "", "")
 	return &capacity, err
 }
 
@@ -326,7 +342,9 @@ FROM candidate_population
 ORDER BY normalized_score DESC NULLS LAST, id ASC
 LIMIT ?`
 		args := append(smartTargetingEligiblePopulationArgs(query), limit)
+		start := time.Now()
 		err := r.getDB(ctx).Raw(sql, args...).Scan(&rows).Error
+		querylog.LogQuery("SmartTargetingAudience.SelectCandidates", time.Since(start), err, "", "")
 		return rows, err
 	}
 	sql := smartTargetingClassifiedSelectableAudienceCTE + `
@@ -337,7 +355,9 @@ ORDER BY normalized_score DESC NULLS LAST, id ASC
 LIMIT ?`
 	args := append(smartTargetingEligiblePopulationArgs(query),
 		smartTargetingSelectsAllScoreClasses(query.ScoreClasses), pq.Array(query.ScoreClasses), limit)
+	start := time.Now()
 	err := r.getDB(ctx).Raw(sql, args...).Scan(&rows).Error
+	querylog.LogQuery("SmartTargetingAudience.SelectCandidates", time.Since(start), err, "", "")
 	return rows, err
 }
 
@@ -357,7 +377,10 @@ func (r *smartTargetingAudienceRepository) CalculateScoreBounds(
 	}
 	sql, args := smartTargetingScoreBoundsQuery(query)
 	var bounds SmartTargetingScoreBounds
-	if err := r.getDB(ctx).Raw(sql, args...).Scan(&bounds).Error; err != nil {
+	start := time.Now()
+	err := r.getDB(ctx).Raw(sql, args...).Scan(&bounds).Error
+	querylog.LogQuery("SmartTargetingAudience.CalculateScoreBounds", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	return &bounds, nil
@@ -379,7 +402,10 @@ func (r *smartTargetingAudienceRepository) SelectIDsForTag(
 		return nil, err
 	}
 	var ids []int64
-	if err := r.getDB(ctx).Raw(sql, args...).Scan(&ids).Error; err != nil {
+	start := time.Now()
+	err = r.getDB(ctx).Raw(sql, args...).Scan(&ids).Error
+	querylog.LogQuery("SmartTargetingAudience.SelectIDsForTag", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	return ids, nil
@@ -405,7 +431,10 @@ func (r *smartTargetingAudienceRepository) SelectForTag(
 		return nil, err
 	}
 	var rows []*models.AudienceProfile
-	if err := r.getDB(ctx).Raw(sql, args...).Scan(&rows).Error; err != nil {
+	start := time.Now()
+	err = r.getDB(ctx).Raw(sql, args...).Scan(&rows).Error
+	querylog.LogQuery("SmartTargetingAudience.SelectForTag", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -426,7 +455,12 @@ FROM (
     WHERE ap.tags && ?::integer[]
       AND ap.phone_number IS NOT NULL
       AND BTRIM(ap.phone_number) <> ''
-      AND ap.normalized_score IS NOT NULL`
+      AND ap.normalized_score IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM blocked_audiences AS blocked
+          WHERE blocked.audience_id = ap.id
+      )`
 	args := []any{pq.Array(query.TagIDs)}
 	if len(query.AllowedColors) > 0 {
 		sql += `
@@ -530,7 +564,12 @@ SELECT ` + selectColumns + `
 FROM audience_profiles AS ap
 WHERE ap.tags @> ARRAY[?]::integer[]
   AND ap.phone_number IS NOT NULL
-  AND BTRIM(ap.phone_number) <> ''`
+  AND BTRIM(ap.phone_number) <> ''
+  AND NOT EXISTS (
+      SELECT 1
+      FROM blocked_audiences AS blocked
+      WHERE blocked.audience_id = ap.id
+  )`
 	args := []any{tagID}
 	if len(query.AllowedColors) > 0 {
 		sql += `

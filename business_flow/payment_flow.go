@@ -65,22 +65,23 @@ type PaymentFlow interface {
 
 // PaymentFlowImpl implements the payment business flow
 type PaymentFlowImpl struct {
-	paymentRequestRepo  repository.PaymentRequestRepository
-	walletRepo          repository.WalletRepository
-	customerRepo        repository.CustomerRepository
-	campaignRepo        repository.CampaignRepository
-	auditRepo           repository.AuditLogRepository
-	balanceSnapshotRepo repository.BalanceSnapshotRepository
-	transactionRepo     repository.TransactionRepository
-	agencyDiscountRepo  repository.AgencyDiscountRepository
-	depositReceiptRepo  repository.DepositReceiptRepository
-	multimediaRepo      repository.MultimediaAssetRepository
-	notifier            services.SMSService
-	adminCfg            config.AdminConfig
-	messageCfg          config.MessageConfig
-	cacheCfg            config.CacheConfig
-	rc                  *redis.Client
-	db                  *gorm.DB
+	paymentRequestRepo     repository.PaymentRequestRepository
+	walletRepo             repository.WalletRepository
+	customerRepo           repository.CustomerRepository
+	campaignRepo           repository.CampaignRepository
+	auditRepo              repository.AuditLogRepository
+	balanceSnapshotRepo    repository.BalanceSnapshotRepository
+	transactionRepo        repository.TransactionRepository
+	transactionInvoiceRepo repository.TransactionInvoiceRepository
+	agencyDiscountRepo     repository.AgencyDiscountRepository
+	depositReceiptRepo     repository.DepositReceiptRepository
+	multimediaRepo         repository.MultimediaAssetRepository
+	notifier               services.SMSService
+	adminCfg               config.AdminConfig
+	messageCfg             config.MessageConfig
+	cacheCfg               config.CacheConfig
+	rc                     *redis.Client
+	db                     *gorm.DB
 
 	// Atipay configuration
 	atipayCfg     config.AtipayConfig
@@ -97,6 +98,7 @@ func NewPaymentFlow(
 	auditRepo repository.AuditLogRepository,
 	balanceSnapshotRepo repository.BalanceSnapshotRepository,
 	transactionRepo repository.TransactionRepository,
+	transactionInvoiceRepo repository.TransactionInvoiceRepository,
 	agencyDiscountRepo repository.AgencyDiscountRepository,
 	depositReceiptRepo repository.DepositReceiptRepository,
 	multimediaRepo repository.MultimediaAssetRepository,
@@ -111,25 +113,26 @@ func NewPaymentFlow(
 	deploymentCfg config.DeploymentConfig,
 ) PaymentFlow {
 	return &PaymentFlowImpl{
-		paymentRequestRepo:  paymentRequestRepo,
-		walletRepo:          walletRepo,
-		customerRepo:        customerRepo,
-		campaignRepo:        campaignRepo,
-		auditRepo:           auditRepo,
-		balanceSnapshotRepo: balanceSnapshotRepo,
-		transactionRepo:     transactionRepo,
-		agencyDiscountRepo:  agencyDiscountRepo,
-		depositReceiptRepo:  depositReceiptRepo,
-		multimediaRepo:      multimediaRepo,
-		notifier:            notifier,
-		adminCfg:            adminCfg,
-		messageCfg:          messageCfg,
-		cacheCfg:            cacheCfg,
-		rc:                  rc,
-		db:                  db,
-		atipayCfg:           atipayCfg,
-		sysCfg:              sysCfg,
-		deploymentCfg:       deploymentCfg,
+		paymentRequestRepo:     paymentRequestRepo,
+		walletRepo:             walletRepo,
+		customerRepo:           customerRepo,
+		campaignRepo:           campaignRepo,
+		auditRepo:              auditRepo,
+		balanceSnapshotRepo:    balanceSnapshotRepo,
+		transactionRepo:        transactionRepo,
+		transactionInvoiceRepo: transactionInvoiceRepo,
+		agencyDiscountRepo:     agencyDiscountRepo,
+		depositReceiptRepo:     depositReceiptRepo,
+		multimediaRepo:         multimediaRepo,
+		notifier:               notifier,
+		adminCfg:               adminCfg,
+		messageCfg:             messageCfg,
+		cacheCfg:               cacheCfg,
+		rc:                     rc,
+		db:                     db,
+		atipayCfg:              atipayCfg,
+		sysCfg:                 sysCfg,
+		deploymentCfg:          deploymentCfg,
 	}
 }
 
@@ -1545,7 +1548,8 @@ func (p *PaymentFlowImpl) convertTransactionToTransactionHistoryItem(transaction
 		// ExternalRef:         externalRef,
 		// BalanceBefore:       balanceBefore,
 		// BalanceAfter:        balanceAfter,
-		CustomerInvoiceUUID: customerInvoiceUUID,
+		CustomerInvoiceUUID:  customerInvoiceUUID,
+		TransactionInvoiceID: transaction.TransactionInvoiceID,
 		// Metadata:           meta,
 	}, nil
 }
@@ -1804,6 +1808,7 @@ func (p *PaymentFlowImpl) SubmitDepositReceipt(
 		rec := &models.DepositReceipt{
 			CustomerID:    customer.ID,
 			Amount:        req.Amount,
+			Note:          req.Note,
 			Currency:      utils.TomanCurrency,
 			Status:        models.DepositReceiptStatusPending,
 			FileName:      req.FileName,
@@ -1869,6 +1874,7 @@ func (p *PaymentFlowImpl) ListDepositReceipts(ctx context.Context, customerID ui
 			UUID:          r.UUID.String(),
 			CustomerID:    r.CustomerID,
 			Amount:        r.Amount,
+			Note:          r.Note,
 			Currency:      r.Currency,
 			Status:        string(r.Status),
 			StatusReason:  r.StatusReason,
@@ -1886,18 +1892,10 @@ func (p *PaymentFlowImpl) ListDepositReceipts(ctx context.Context, customerID ui
 }
 
 // PreviewProformaInvoice builds data for a proforma invoice JSON preview.
-func (p *PaymentFlowImpl) PreviewProformaInvoice(
-	ctx context.Context,
-	customerID uint,
-	receiptUUID string,
-	lang string,
-) (*dto.ProformaPreviewResponse, error) {
-	lang = strings.ToUpper(strings.TrimSpace(lang))
-	if lang == "" {
-		lang = "EN"
-	}
-	if lang != "EN" && lang != "FA" {
-		return nil, ErrInvalidLanguage
+func (p *PaymentFlowImpl) PreviewProformaInvoice(ctx context.Context, customerID uint, receiptUUID, lang string) (*dto.ProformaPreviewResponse, error) {
+	lang, err := normalizeProformaLanguage(lang)
+	if err != nil {
+		return nil, err
 	}
 	receipt, err := p.depositReceiptRepo.ByUUID(ctx, receiptUUID)
 	if err != nil {
@@ -1906,96 +1904,39 @@ func (p *PaymentFlowImpl) PreviewProformaInvoice(
 	if receipt == nil || receipt.CustomerID != customerID {
 		return nil, ErrDepositReceiptNotFound
 	}
-	amountWithTax := receipt.Amount
-	customer, err := getCustomer(ctx, p.customerRepo, customerID)
+	return p.previewProforma(ctx, customerID, receipt.Amount, receipt.InvoiceNumber, lang)
+}
+
+// PreviewProformaInvoiceByAmount builds proforma data using a user-supplied amount.
+func (p *PaymentFlowImpl) PreviewProformaInvoiceByAmount(ctx context.Context, customerID uint, amountWithTax uint64, lang string) (*dto.ProformaPreviewResponse, error) {
+	lang, err := normalizeProformaLanguage(lang)
 	if err != nil {
 		return nil, err
 	}
-	now := utils.UTCNow()
-	invoiceNumber := receipt.InvoiceNumber
-	real := uint64(float64(amountWithTax) * 10 / 11)
-	tax := amountWithTax - real
-	serviceDesc := "Jazebeh wallet top-up"
-	notes := "This is a proforma invoice. Final invoice will be issued after payment confirmation."
-	sellerName := "Jazebeh Platform"
-	if lang == "FA" {
-		serviceDesc = "شارژ کیف پول جاذبه"
-		notes = "این پیش‌فاکتور است؛ فاکتور نهایی پس از پرداخت و تأیید صادر می‌شود."
-		sellerName = "پلتفرم جاذبه"
-	}
-	buyerName := strings.TrimSpace(customer.RepresentativeFirstName + " " + customer.RepresentativeLastName)
-	if buyerName == "" && customer.CompanyName != nil {
-		buyerName = *customer.CompanyName
-	}
-	data := map[string]any{
-		"invoice_number":  invoiceNumber,
-		"date":            now.Format("2006-01-02"),
-		"amount_with_tax": amountWithTax,
-		"amount":          real,
-		"tax":             tax,
-		"service": map[string]any{
-			"description": serviceDesc,
-		},
-		"buyer": map[string]any{
-			"customer_uuid": customer.UUID.String(),
-			"name":          buyerName,
-			"company_name":  customer.CompanyName,
-			"mobile":        customer.RepresentativeMobile,
-			"company_phone": customer.CompanyPhone,
-			"address":       customer.CompanyAddress,
-			"national_id":   customer.NationalID,
-			"postal_code":   customer.PostalCode,
-			"email":         customer.Email,
-		},
-		"seller": map[string]any{
-			"name":           sellerName,
-			"economic_code":  "N/A",
-			"national_id":    "N/A",
-			"sheba":          "N/A",
-			"bank_name":      "N/A",
-			"account_number": "N/A",
-			"card_number":    "N/A",
-			"iban":           "N/A",
-		},
-		"notes": notes,
-		"lang":  lang,
-	}
-	return &dto.ProformaPreviewResponse{Success: true, Data: data}, nil
+	return p.previewProforma(ctx, customerID, amountWithTax, "-", lang)
 }
 
-// PreviewProformaInvoiceByAmount builds proforma data using a user-supplied amount (no receipt).
-func (p *PaymentFlowImpl) PreviewProformaInvoiceByAmount(
-	ctx context.Context,
-	customerID uint,
-	amountWithTax uint64,
-	lang string,
-) (*dto.ProformaPreviewResponse, error) {
+func normalizeProformaLanguage(lang string) (string, error) {
 	lang = strings.ToUpper(strings.TrimSpace(lang))
 	if lang == "" {
 		lang = "EN"
 	}
 	if lang != "EN" && lang != "FA" {
-		return nil, ErrInvalidLanguage
+		return "", ErrInvalidLanguage
 	}
-	// if amountWithTax < 1000 {
-	// 	return nil, ErrAmountTooLow
-	// }
-	// if amountWithTax%1000 != 0 {
-	// 	return nil, ErrAmountNotMultiple
-	// }
+	return lang, nil
+}
+
+func (p *PaymentFlowImpl) previewProforma(ctx context.Context, customerID uint, amountWithTax uint64, invoiceNumber, lang string) (*dto.ProformaPreviewResponse, error) {
 	customer, err := getCustomer(ctx, p.customerRepo, customerID)
 	if err != nil {
 		return nil, err
 	}
-	now := utils.UTCNow()
-	invoiceNumber := "-"
-	real := uint64(float64(amountWithTax) * 10 / 11)
-	tax := amountWithTax - real
-	serviceDesc := "Jazebeh wallet top-up"
+	description, unit := "Jazebeh wallet top-up", DefaultTransactionInvoiceUnit
 	notes := "This is a proforma invoice. Final invoice will be issued after payment confirmation."
 	sellerName := "Jazebeh Platform"
 	if lang == "FA" {
-		serviceDesc = "شارژ کیف پول جاذبه"
+		description, unit = "بازاریابی عملکردی بر پایه پیام کوتاه", "واحد"
 		notes = "این پیش‌فاکتور است؛ فاکتور نهایی پس از پرداخت و تأیید صادر می‌شود."
 		sellerName = "پلتفرم جاذبه"
 	}
@@ -2003,15 +1944,21 @@ func (p *PaymentFlowImpl) PreviewProformaInvoiceByAmount(
 	if buyerName == "" && customer.CompanyName != nil {
 		buyerName = *customer.CompanyName
 	}
-
-	data := map[string]any{
+	real := uint64(float64(amountWithTax) * 10 / 11)
+	unitPrice := uint64(DefaultTransactionInvoiceUnitPrice)
+	quantity := fmt.Sprintf("%d.%06d", real/unitPrice, real%unitPrice)
+	quantity = strings.TrimRight(strings.TrimRight(quantity, "0"), ".")
+	return &dto.ProformaPreviewResponse{Success: true, Data: map[string]any{
 		"invoice_number":  invoiceNumber,
-		"date":            now.Format("2006-01-02"),
+		"date":            utils.UTCNow().Format("2006-01-02"),
 		"amount_with_tax": amountWithTax,
 		"amount":          real,
-		"tax":             tax,
+		"tax":             amountWithTax - real,
 		"service": map[string]any{
-			"description": serviceDesc,
+			"description": description,
+			"unit":        unit,
+			"unit_price":  unitPrice,
+			"quantity":    quantity,
 		},
 		"buyer": map[string]any{
 			"customer_uuid": customer.UUID.String(),
@@ -2036,8 +1983,7 @@ func (p *PaymentFlowImpl) PreviewProformaInvoiceByAmount(
 		},
 		"notes": notes,
 		"lang":  lang,
-	}
-	return &dto.ProformaPreviewResponse{Success: true, Data: data}, nil
+	}}, nil
 }
 
 // DownloadDepositReceiptFile returns raw receipt file bytes with metadata.
@@ -2150,10 +2096,6 @@ func (p *PaymentFlowImpl) NotifyInvoiceIssueRequest(
 	if _, err := uuid.Parse(strings.TrimSpace(req.TransactionUUID)); err != nil {
 		return nil, ErrTransactionUUIDInvalid
 	}
-	if p.rc == nil {
-		return nil, ErrCacheNotAvailable
-	}
-
 	customer, err := getCustomer(ctx, p.customerRepo, customerID)
 	if err != nil {
 		return nil, err
@@ -2168,6 +2110,13 @@ func (p *PaymentFlowImpl) NotifyInvoiceIssueRequest(
 	if tx.CustomerID != customerID {
 		return nil, ErrForbidden
 	}
+	structuredInvoice, err := p.transactionInvoiceRepo.ByTransactionID(ctx, tx.ID)
+	if err != nil {
+		return nil, err
+	}
+	if structuredInvoice != nil {
+		return nil, ErrInvoiceIssueAlreadyAssigned
+	}
 	if len(tx.Metadata) > 0 {
 		var txMeta map[string]any
 		if err := json.Unmarshal(tx.Metadata, &txMeta); err != nil {
@@ -2177,6 +2126,9 @@ func (p *PaymentFlowImpl) NotifyInvoiceIssueRequest(
 			strings.TrimSpace(*customerInvoiceUUID) != "" {
 			return nil, ErrInvoiceIssueAlreadyAssigned
 		}
+	}
+	if p.rc == nil {
+		return nil, ErrCacheNotAvailable
 	}
 
 	reviewers := p.adminCfg.ActiveDepositReviewers()
