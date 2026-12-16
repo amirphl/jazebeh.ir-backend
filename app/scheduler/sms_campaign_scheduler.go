@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/amirphl/Yamata-no-Orochi/app/dto"
+	"github.com/amirphl/Yamata-no-Orochi/app/services"
 	"github.com/amirphl/Yamata-no-Orochi/config"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/repository"
@@ -46,13 +47,14 @@ type SMSCampaignScheduler struct {
 	jobRepo   repository.CampaignStatusJobRepository
 	resRepo   repository.SMSStatusResultRepository
 	statsRepo repository.SrcLayerAllStatsRepository
-	notifier  NotificationSender
-	logger    *log.Logger
-	interval  time.Duration
 
-	db       *gorm.DB
-	adminCfg config.AdminConfig
-	botCfg   config.BotConfig
+	adminNotifier services.AdminNotifier
+	logger        *log.Logger
+	interval      time.Duration
+
+	db *gorm.DB
+
+	botCfg config.BotConfig
 
 	botClient BotClient
 	smsClient PayamSMSClient
@@ -72,13 +74,6 @@ type SMSCampaignScheduler struct {
 	payamStatusTokenIssuedAt        time.Time
 }
 
-// NotificationSender is a minimal interface extracted from NotificationService for SMS
-// This keeps the scheduler independent and easy to test
-type NotificationSender interface {
-	SendSMS(ctx context.Context, to string, message string, trackingID *int64) error
-	SendSMSBulk(ctx context.Context, mobiles []string, message string, trackingID *int64) error
-}
-
 func NewCampaignScheduler(
 	audRepo repository.AudienceProfileRepository,
 	tagRepo repository.TagRepository,
@@ -88,14 +83,13 @@ func NewCampaignScheduler(
 	jobRepo repository.CampaignStatusJobRepository,
 	resRepo repository.SMSStatusResultRepository,
 	statsRepo repository.SrcLayerAllStatsRepository,
-	notifier NotificationSender,
+	adminNotifier services.AdminNotifier,
 	db *gorm.DB,
 	logger *log.Logger,
 	interval time.Duration,
 	payamSMSCfg config.PayamSMSConfig,
 	candooSMSCfg config.CandooSMSConfig,
 	botCfg config.BotConfig,
-	adminCfg config.AdminConfig,
 	messageSendMockEnabled bool,
 	executionLimiter *CampaignExecutionLimiter,
 	batchSendConcurrency int,
@@ -117,19 +111,20 @@ func NewCampaignScheduler(
 		candooProvider = maybeMockSMSProvider(candooProvider, true)
 	}
 	s := &SMSCampaignScheduler{
-		audRepo:                         audRepo,
-		tagRepo:                         tagRepo,
-		lineRepo:                        lineRepo,
-		sentRepo:                        sentRepo,
-		pcRepo:                          pcRepo,
-		jobRepo:                         jobRepo,
-		resRepo:                         resRepo,
-		statsRepo:                       statsRepo,
-		notifier:                        notifier,
-		logger:                          logger,
-		db:                              db,
-		interval:                        interval,
-		adminCfg:                        adminCfg,
+		audRepo:   audRepo,
+		tagRepo:   tagRepo,
+		lineRepo:  lineRepo,
+		sentRepo:  sentRepo,
+		pcRepo:    pcRepo,
+		jobRepo:   jobRepo,
+		resRepo:   resRepo,
+		statsRepo: statsRepo,
+
+		adminNotifier: adminNotifier,
+		logger:        logger,
+		db:            db,
+		interval:      interval,
+
 		botCfg:                          botCfg,
 		botClient:                       newHTTPBotClient(botCfg),
 		smsClient:                       payamClient,
@@ -409,7 +404,7 @@ func (s *SMSCampaignScheduler) processSMSCampaign(ctx context.Context, jazzAcces
 	if len(codes) != len(phones) {
 		return fmt.Errorf("audience codes mismatch for campaign id=%d: phones=%d codes=%d", c.ID, len(phones), len(codes))
 	}
-	notifyAudienceShortfall(s.logger, s.notifier, s.adminCfg, "SMS", c.ID, requestedAudienceCount, len(ids))
+	notifyAudienceShortfall(s.logger, s.adminNotifier, "SMS", c.ID, requestedAudienceCount, len(ids))
 	s.logger.Printf("SMS scheduler: campaign id=%d audience ready: phones=%d unmatched=%d", c.ID, len(phones), len(unmatchedUID))
 
 	campaignJSON, err := json.Marshal(c)
@@ -1629,14 +1624,7 @@ func (s *SMSCampaignScheduler) updateProcessedCampaignStatsFromSentRows(
 }
 
 func (s *SMSCampaignScheduler) notifyAdmin(message string) {
-	if s.notifier == nil {
-		return
-	}
-	go func(msg string) {
-		for _, mobile := range s.adminCfg.ActiveMobiles() {
-			_ = s.notifier.SendSMS(context.Background(), mobile, msg, nil)
-		}
-	}(message)
+	services.NotifyAdminAsync(s.logger, s.adminNotifier, message)
 }
 
 func buildPayamSMSSendResponse(

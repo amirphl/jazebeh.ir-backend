@@ -537,6 +537,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 
 	// Initialize services
 	notificationService := initializeNotificationService(cfg)
+	baleAdminNotifier := (services.ExternalFactory{Mock: cfg.MockExternal}).BaleAdminNotifier(cfg.BaleAdmin)
 
 	var externalShortLinkClient scheduler.ExternalShortLinkAPI
 	var shortLinkPublishers []businessflow.ShortLinkMappingPublisher
@@ -580,6 +581,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	otpSMSService := initializeOTPSMSService(cfg)
 
 	signupFlow := businessflow.NewSignupFlow(
+		baleAdminNotifier,
 		customerRepo,
 		accountTypeRepo,
 		sessionRepo,
@@ -589,20 +591,19 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		tokenService,
 		otpSMSService,
 		notificationService,
-		cfg.Admin,
 		cfg.Message,
 		db,
 		rc,
 	)
 
 	loginFlow := businessflow.NewLoginFlow(
+		baleAdminNotifier,
 		customerRepo,
 		sessionRepo,
 		auditRepo,
 		accountTypeRepo,
 		tokenService,
 		otpSMSService,
-		notificationService,
 		cfg.Message,
 		cfg.Admin,
 		db,
@@ -610,6 +611,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	)
 
 	campaignFlow := businessflow.NewCampaignFlow(
+		baleAdminNotifier,
 		campaignRepo,
 		bundleRepo,
 		shortLinkRepo,
@@ -715,6 +717,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 
 	// Initialize PaymentFlow
 	paymentFlow := businessflow.NewPaymentFlow(
+		baleAdminNotifier,
 		paymentRequestRepo,
 		walletRepo,
 		customerRepo,
@@ -804,6 +807,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	)
 
 	adminCampaignFlow := businessflow.NewAdminCampaignFlow(
+		baleAdminNotifier,
 		campaignRepo,
 		customerRepo,
 		walletRepo,
@@ -827,6 +831,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		flow.SetCampaignReviewRepository(campaignReviewRepo)
 		if reviewFlow, ok := campaignReviewFlow.(*businessflow.CampaignReviewFlowImpl); ok {
 			reviewFlow.SetApprover(businessflow.NewCampaignReviewApprover(
+				baleAdminNotifier,
 				flow,
 				campaignReviewNotificationRepo,
 				notificationService,
@@ -865,11 +870,11 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		flow.SetMockShortLinkDomain(mockShortLinkDomain)
 	}
 
-	ticketFlow := businessflow.NewTicketFlow(customerRepo, ticketRepo, notificationService, cfg.Admin, cfg.MockExternal)
+	ticketFlow := businessflow.NewTicketFlow(baleAdminNotifier, customerRepo, ticketRepo, cfg.MockExternal)
 	multimediaFlow := businessflow.NewMultimediaFlow(customerRepo, multimediaRepo)
 	multimediaAdminFlow := businessflow.NewMultimediaAdminFlow(customerRepo, multimediaRepo)
 	multimediaBotFlow := businessflow.NewMultimediaBotFlow(multimediaRepo)
-	platformSettingsFlow := businessflow.NewPlatformSettingsFlow(platformSettingsRepo, multimediaRepo, notificationService, cfg.Admin)
+	platformSettingsFlow := businessflow.NewPlatformSettingsFlow(baleAdminNotifier, platformSettingsRepo, multimediaRepo)
 	bundleFlow := businessflow.NewBundleFlow(bundleRepo, campaignRepo, customerRepo, auditRepo, bundleTagEvaluationReadRepo, db)
 	bundleActionFlow := businessflow.NewBundleActionFlow(bundleActionRepo, bundleRepo, campaignRepo, db)
 	bundleTagEvaluationFlow := businessflow.NewBundleTagEvaluationFlow(
@@ -1088,9 +1093,8 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 				}
 			}
 			balanceScheduler := scheduler.NewPayamBalanceScheduler(
+				baleAdminNotifier,
 				balanceClient,
-				notificationService,
-				cfg.Admin,
 				log.Default(),
 				cfg.Scheduler.PayamBalanceMonitorInterval,
 				cfg.Scheduler.PayamBalanceMonitorThresholdTomans,
@@ -1111,9 +1115,8 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 				}
 			}
 			balanceScheduler := scheduler.NewCandooBalanceScheduler(
+				baleAdminNotifier,
 				balanceClient,
-				notificationService,
-				cfg.Admin,
 				log.Default(),
 				cfg.Scheduler.CandooBalanceMonitorInterval,
 				cfg.Scheduler.CandooBalanceMonitorThresholdTomans,
@@ -1132,14 +1135,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			campaignStatusJobRepo,
 			smsStatusResultRepo,
 			srcLayerAllStatsRepo,
-			notificationService,
+			baleAdminNotifier,
 			db,
 			log.Default(),
 			cfg.Scheduler.CampaignExecutionInterval,
 			cfg.PayamSMS,
 			cfg.CandooSMS,
 			cfg.Bot,
-			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
 			cfg.Scheduler.SMSCampaignBatchSendConcurrency,
@@ -1161,14 +1163,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			campaignStatusJobRepo,
 			baleStatusResultRepo,
 			srcLayerAllStatsRepo,
-			notificationService,
+			baleAdminNotifier,
 			db,
 			log.Default(),
 			cfg.Scheduler.CampaignExecutionInterval,
 			cfg.Scheduler.MessageSendDelay,
 			cfg.Bale,
 			cfg.Bot,
-			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
 			cfg.Scheduler.BaleCampaignBatchSendConcurrency,
@@ -1190,14 +1191,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			campaignStatusJobRepo,
 			rubikaStatusResultRepo,
 			srcLayerAllStatsRepo,
-			notificationService,
+			baleAdminNotifier,
 			db,
 			log.Default(),
 			cfg.Scheduler.CampaignExecutionInterval,
 			cfg.Scheduler.MessageSendDelay,
 			cfg.Rubika,
 			cfg.Bot,
-			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
 			cfg.Scheduler.RubikaCampaignBatchSendConcurrency,
@@ -1219,14 +1219,13 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 			campaignStatusJobRepo,
 			splusStatusResultRepo,
 			srcLayerAllStatsRepo,
-			notificationService,
+			baleAdminNotifier,
 			db,
 			log.Default(),
 			cfg.Scheduler.CampaignExecutionInterval,
 			cfg.Scheduler.MessageSendDelay,
 			cfg.Splus,
 			cfg.Bot,
-			cfg.Admin,
 			cfg.Scheduler.MessageSendMockEnabled,
 			campaignExecutionLimiter,
 			cfg.Scheduler.SplusCampaignBatchSendConcurrency,
@@ -1326,12 +1325,12 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		}
 		if cfg.Scheduler.CampaignDeliveryRateMonitorEnabled {
 			monitorCfg.Schedule = cfg.Scheduler.CampaignDeliveryRateMonitorSchedule
-			monitor := scheduler.NewCampaignDeliveryRateScheduler(campaignMonitorRepo, notificationService, cfg.Admin, log.Default(), monitorCfg)
+			monitor := scheduler.NewCampaignDeliveryRateScheduler(baleAdminNotifier, campaignMonitorRepo, log.Default(), monitorCfg)
 			stopFuncs = append(stopFuncs, monitor.Start(context.Background()))
 		}
 		if cfg.Scheduler.CampaignClickIntegrityMonitorEnabled {
 			monitorCfg.Schedule = cfg.Scheduler.CampaignClickIntegrityMonitorSchedule
-			monitor := scheduler.NewCampaignClickIntegrityScheduler(campaignMonitorRepo, notificationService, cfg.Admin, log.Default(), monitorCfg)
+			monitor := scheduler.NewCampaignClickIntegrityScheduler(baleAdminNotifier, campaignMonitorRepo, log.Default(), monitorCfg)
 			stopFuncs = append(stopFuncs, monitor.Start(context.Background()))
 		}
 	}
