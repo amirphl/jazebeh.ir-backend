@@ -37,40 +37,41 @@ type Router interface {
 
 // FiberRouter implements Router using Fiber v3
 type FiberRouter struct {
-	app                            *fiber.App
-	developmentOrigins             []string
-	mockPayments                   bool
-	authHandler                    handlers.AuthHandlerInterface
-	bundleHandler                  handlers.BundleHandlerInterface
-	campaignHandler                handlers.CampaignHandlerInterface
-	paymentHandler                 handlers.PaymentHandlerInterface
-	paymentAdminHandler            handlers.PaymentAdminHandlerInterface
-	agencyHandler                  handlers.AgencyHandlerInterface
-	authMiddleware                 *middleware.AuthMiddleware
-	authzMiddleware                *middleware.AuthorizationMiddleware
-	authAdminHandler               handlers.AuthAdminHandlerInterface
-	authBotHandler                 handlers.AuthBotHandlerInterface
-	campaignAdminHandler           handlers.CampaignAdminHandlerInterface
-	lineNumberHandler              handlers.LineNumberHandlerInterface
-	lineNumberAdminHandler         handlers.LineNumberAdminHandlerInterface
-	segmentPriceFactorAdminHandler handlers.SegmentPriceFactorAdminHandlerInterface
-	platformBasePriceAdminHandler  handlers.PlatformBasePriceAdminHandlerInterface
-	platformBasePriceHandler       handlers.PlatformBasePriceHandlerInterface
-	segmentPriceFactorHandler      handlers.SegmentPriceFactorHandlerInterface
-	adminCustomerManagementHandler handlers.AdminCustomerManagementHandlerInterface
-	campaignBotHandler             handlers.CampaignBotHandlerInterface
-	ticketHandler                  handlers.TicketHandlerInterface
-	shortLinkBotHandler            handlers.ShortLinkBotHandlerInterface
-	shortLinkHandler               handlers.ShortLinkHandlerInterface
-	shortLinkAdminHandler          handlers.ShortLinkAdminHandlerInterface
-	cryptoPaymentHandler           handlers.CryptoPaymentHandlerInterface
-	profileHandler                 handlers.ProfileHandlerInterface
-	multimediaHandler              handlers.MultimediaHandlerInterface
-	multimediaAdminHandler         handlers.MultimediaAdminHandlerInterface
-	multimediaBotHandler           handlers.MultimediaBotHandlerInterface
-	platformSettingsHandler        handlers.PlatformSettingsHandlerInterface
-	platformSettingsAdminHandler   handlers.PlatformSettingsAdminHandlerInterface
-	accessControlHandler           handlers.AccessControlHandlerInterface
+	app                              *fiber.App
+	developmentOrigins               []string
+	mockPayments                     bool
+	authHandler                      handlers.AuthHandlerInterface
+	bundleHandler                    handlers.BundleHandlerInterface
+	campaignHandler                  handlers.CampaignHandlerInterface
+	paymentHandler                   handlers.PaymentHandlerInterface
+	paymentAdminHandler              handlers.PaymentAdminHandlerInterface
+	agencyHandler                    handlers.AgencyHandlerInterface
+	authMiddleware                   *middleware.AuthMiddleware
+	authzMiddleware                  *middleware.AuthorizationMiddleware
+	authAdminHandler                 handlers.AuthAdminHandlerInterface
+	authBotHandler                   handlers.AuthBotHandlerInterface
+	campaignAdminHandler             handlers.CampaignAdminHandlerInterface
+	lineNumberHandler                handlers.LineNumberHandlerInterface
+	lineNumberAdminHandler           handlers.LineNumberAdminHandlerInterface
+	segmentPriceFactorAdminHandler   handlers.SegmentPriceFactorAdminHandlerInterface
+	platformBasePriceAdminHandler    handlers.PlatformBasePriceAdminHandlerInterface
+	platformBasePriceHandler         handlers.PlatformBasePriceHandlerInterface
+	segmentPriceFactorHandler        handlers.SegmentPriceFactorHandlerInterface
+	adminCustomerManagementHandler   handlers.AdminCustomerManagementHandlerInterface
+	adminLineNumberAssignmentHandler handlers.AdminLineNumberAssignmentHandlerInterface
+	campaignBotHandler               handlers.CampaignBotHandlerInterface
+	ticketHandler                    handlers.TicketHandlerInterface
+	shortLinkBotHandler              handlers.ShortLinkBotHandlerInterface
+	shortLinkHandler                 handlers.ShortLinkHandlerInterface
+	shortLinkAdminHandler            handlers.ShortLinkAdminHandlerInterface
+	cryptoPaymentHandler             handlers.CryptoPaymentHandlerInterface
+	profileHandler                   handlers.ProfileHandlerInterface
+	multimediaHandler                handlers.MultimediaHandlerInterface
+	multimediaAdminHandler           handlers.MultimediaAdminHandlerInterface
+	multimediaBotHandler             handlers.MultimediaBotHandlerInterface
+	platformSettingsHandler          handlers.PlatformSettingsHandlerInterface
+	platformSettingsAdminHandler     handlers.PlatformSettingsAdminHandlerInterface
+	accessControlHandler             handlers.AccessControlHandlerInterface
 }
 
 func developmentCORSOrigins(environment string, configured []string) []string {
@@ -100,6 +101,7 @@ func NewFiberRouter(
 	platformBasePriceHandler handlers.PlatformBasePriceHandlerInterface,
 	segmentPriceFactorHandler handlers.SegmentPriceFactorHandlerInterface,
 	adminCustomerManagemetHandler handlers.AdminCustomerManagementHandlerInterface,
+	adminLineNumberAssignmentHandler handlers.AdminLineNumberAssignmentHandlerInterface,
 	campaignBotHandler handlers.CampaignBotHandlerInterface,
 	ticketHandler handlers.TicketHandlerInterface,
 	shortLinkBotHandler handlers.ShortLinkBotHandlerInterface,
@@ -139,40 +141,41 @@ func NewFiberRouter(
 	})
 
 	return &FiberRouter{
-		app:                            app,
-		developmentOrigins:             developmentCORSOrigins(environment, securityCfg.AllowedOrigins),
-		mockPayments:                   mockPayments,
-		authHandler:                    authHandler,
-		bundleHandler:                  bundleHandler,
-		campaignHandler:                campaignHandler,
-		paymentHandler:                 paymentHandler,
-		paymentAdminHandler:            paymentAdminHandler,
-		agencyHandler:                  agencyHandler,
-		authMiddleware:                 authMiddleware,
-		authzMiddleware:                authzMiddleware,
-		authAdminHandler:               authAdminHandler,
-		authBotHandler:                 authBotHandler,
-		campaignAdminHandler:           campaignAdminHandler,
-		lineNumberHandler:              lineNumberHandler,
-		lineNumberAdminHandler:         lineNumberAdminHandler,
-		segmentPriceFactorAdminHandler: segmentPriceFactorAdminHandler,
-		platformBasePriceAdminHandler:  platformBasePriceAdminHandler,
-		platformBasePriceHandler:       platformBasePriceHandler,
-		segmentPriceFactorHandler:      segmentPriceFactorHandler,
-		adminCustomerManagementHandler: adminCustomerManagemetHandler,
-		campaignBotHandler:             campaignBotHandler,
-		ticketHandler:                  ticketHandler,
-		shortLinkBotHandler:            shortLinkBotHandler,
-		shortLinkHandler:               shortLinkHandler,
-		shortLinkAdminHandler:          shortLinkAdminHandler,
-		cryptoPaymentHandler:           cryptoPaymentHandler,
-		profileHandler:                 profileHandler,
-		multimediaHandler:              multimediaHandler,
-		multimediaAdminHandler:         multimediaAdminHandler,
-		multimediaBotHandler:           multimediaBotHandler,
-		platformSettingsHandler:        platformSettingsHandler,
-		platformSettingsAdminHandler:   platformSettingsAdminHandler,
-		accessControlHandler:           accessControlHandler,
+		app:                              app,
+		developmentOrigins:               developmentCORSOrigins(environment, securityCfg.AllowedOrigins),
+		mockPayments:                     mockPayments,
+		authHandler:                      authHandler,
+		bundleHandler:                    bundleHandler,
+		campaignHandler:                  campaignHandler,
+		paymentHandler:                   paymentHandler,
+		paymentAdminHandler:              paymentAdminHandler,
+		agencyHandler:                    agencyHandler,
+		authMiddleware:                   authMiddleware,
+		authzMiddleware:                  authzMiddleware,
+		authAdminHandler:                 authAdminHandler,
+		authBotHandler:                   authBotHandler,
+		campaignAdminHandler:             campaignAdminHandler,
+		lineNumberHandler:                lineNumberHandler,
+		lineNumberAdminHandler:           lineNumberAdminHandler,
+		segmentPriceFactorAdminHandler:   segmentPriceFactorAdminHandler,
+		platformBasePriceAdminHandler:    platformBasePriceAdminHandler,
+		platformBasePriceHandler:         platformBasePriceHandler,
+		segmentPriceFactorHandler:        segmentPriceFactorHandler,
+		adminCustomerManagementHandler:   adminCustomerManagemetHandler,
+		adminLineNumberAssignmentHandler: adminLineNumberAssignmentHandler,
+		campaignBotHandler:               campaignBotHandler,
+		ticketHandler:                    ticketHandler,
+		shortLinkBotHandler:              shortLinkBotHandler,
+		shortLinkHandler:                 shortLinkHandler,
+		shortLinkAdminHandler:            shortLinkAdminHandler,
+		cryptoPaymentHandler:             cryptoPaymentHandler,
+		profileHandler:                   profileHandler,
+		multimediaHandler:                multimediaHandler,
+		multimediaAdminHandler:           multimediaAdminHandler,
+		multimediaBotHandler:             multimediaBotHandler,
+		platformSettingsHandler:          platformSettingsHandler,
+		platformSettingsAdminHandler:     platformSettingsAdminHandler,
+		accessControlHandler:             accessControlHandler,
 	}
 }
 
@@ -354,6 +357,12 @@ func (r *FiberRouter) SetupRoutes() {
 	adminCampaigns.Use(r.authzMiddleware.AdminAuthorize())
 	adminCampaigns.Get("/", r.campaignAdminHandler.ListCampaigns)
 	adminCampaigns.Get("/page-prices", r.campaignAdminHandler.GetPagePrices)
+	adminCampaigns.Get("/:id/bundle", r.campaignAdminHandler.CampaignResource("bundle", r.bundleHandler.Get))
+	adminCampaigns.Get("/:id/action-metrics", r.campaignAdminHandler.CampaignResource("metrics", r.campaignHandler.GetCampaignActionMetrics))
+	adminCampaigns.Get("/:id/smart-targeting/tags", r.campaignAdminHandler.CampaignResource("tags", r.campaignHandler.ListBundleSmartTargetingTags))
+	adminCampaigns.Get("/:id/export", r.campaignAdminHandler.CampaignResource("export", r.campaignHandler.ExportCampaignReport))
+	adminCampaigns.Get("/:id/click-report", r.campaignAdminHandler.CampaignResource("click-report", r.campaignHandler.ExportCampaignClickReport))
+	adminCampaigns.Get("/:id/review", r.campaignAdminHandler.GetCampaignReview)
 	adminCampaigns.Get("/:id", r.campaignAdminHandler.GetCampaign)
 	adminCampaigns.Post("/approve", r.campaignAdminHandler.ApproveCampaign)
 	adminCampaigns.Post("/reject", r.campaignAdminHandler.RejectCampaign)
@@ -429,6 +438,16 @@ func (r *FiberRouter) SetupRoutes() {
 	adminCustomers.Post("/active-status", r.adminCustomerManagementHandler.SetCustomerActiveStatus)
 	adminCustomers.Get("/:customer_id/discounts", r.adminCustomerManagementHandler.GetCustomerDiscountsHistory)
 
+	// Admin customer line-number assignments
+	adminLineNumberAssignments := api.Group("/admin/line-number-assignments")
+	adminLineNumberAssignments.Use(r.authMiddleware.AdminAuthenticate())
+	adminLineNumberAssignments.Use(func(c fiber.Ctx) error { return middleware.RequireAdminAuth(c) })
+	adminLineNumberAssignments.Use(r.authzMiddleware.AdminAuthorize())
+	adminLineNumberAssignments.Get("/", r.adminLineNumberAssignmentHandler.List)
+	adminLineNumberAssignments.Post("/", r.adminLineNumberAssignmentHandler.Assign)
+	adminLineNumberAssignments.Delete("/", r.adminLineNumberAssignmentHandler.Deassign)
+	adminLineNumberAssignments.Delete("/:customer_id", r.adminLineNumberAssignmentHandler.ClearForCustomer)
+
 	// Line numbers
 	lineNumbers := api.Group("/line-numbers")
 	lineNumbers.Use(r.authMiddleware.Authenticate()) // Require authentication
@@ -473,6 +492,12 @@ func (r *FiberRouter) SetupRoutes() {
 
 	// Payment routes
 	payments := api.Group("/payments")
+	// Invoice responses contain sensitive financial/customer data. Set no-store
+	// before authentication because Authenticate may return a 401 without calling the handler.
+	payments.Get("/transaction-invoices/:transaction_uuid", func(c fiber.Ctx) error {
+		c.Set("Cache-Control", "no-store")
+		return c.Next()
+	}, r.authMiddleware.Authenticate(), r.paymentHandler.GetTransactionInvoice)
 	// Charge wallet endpoint (protected with authentication)
 	payments.Post("/charge-wallet", r.authMiddleware.Authenticate(), r.paymentHandler.ChargeWallet)
 	// Payment callback endpoint (unprotected - called by Atipay)
@@ -504,6 +529,12 @@ func (r *FiberRouter) SetupRoutes() {
 	adminPayments.Get("/deposit-receipts/:uuid/file", r.paymentAdminHandler.GetDepositReceiptFile)
 	adminPayments.Post("/deposit-receipts/status", r.paymentAdminHandler.UpdateDepositReceiptStatus)
 	adminPayments.Post("/transactions/invoice", r.paymentAdminHandler.AddInvoiceToTransaction)
+	adminPayments.Delete("/transactions/:transaction_uuid/invoice", r.paymentAdminHandler.DetachInvoiceFromTransaction)
+	adminPayments.Post("/transaction-invoices", r.paymentAdminHandler.CreateTransactionInvoice)
+	adminPayments.Get("/transaction-invoices/:transaction_uuid", r.paymentAdminHandler.GetTransactionInvoice)
+	adminPayments.Put("/transaction-invoices/:transaction_uuid", r.paymentAdminHandler.UpdateTransactionInvoice)
+	adminPayments.Delete("/transaction-invoices/:transaction_uuid", r.paymentAdminHandler.DeleteTransactionInvoice)
+	adminPayments.Get("/invoice-assets/:asset", r.paymentAdminHandler.GetInvoiceAsset)
 
 	// Crypto payment routes
 	crypto := api.Group("/crypto")
@@ -566,19 +597,19 @@ func (r *FiberRouter) SetupRoutes() {
 	acl.Post("/requests", r.accessControlHandler.CreateRequest)
 	acl.Post("/requests/:uuid/decision", r.accessControlHandler.ApproveRequest)
 
-	// Public short-link redirect (no auth)
-	r.app.Get("/s/:uid", r.shortLinkHandler.Visit)
-	r.app.Get("/:uid", r.shortLinkHandler.Visit)
-
-	// Public tst short-link redirect (no auth)
-	// Handles /s/tst7df343 and /tst7df343
-	r.app.Get("/s/tst:uid", r.shortLinkHandler.Visit)
-	r.app.Get("/tst:uid", r.shortLinkHandler.Visit)
+	registerShortLinkRoutes(r.app, r.shortLinkHandler)
 
 	// Not found handler
 	r.app.Use(r.notFoundHandler)
 
 	log.Println("Routes configured successfully")
+}
+
+func registerShortLinkRoutes(app fiber.Router, handler handlers.ShortLinkHandlerInterface) {
+	app.Get("/s/tst:uid", handler.Visit)
+	app.Get("/tst:uid", handler.Visit)
+	app.Get("/s/:uid", handler.Visit)
+	app.Get("/:uid", handler.Visit)
 }
 
 func (r *FiberRouter) registerPaymentCallback(payments fiber.Router) {
@@ -650,6 +681,7 @@ func (r *FiberRouter) setupMiddleware() {
 		ExposeHeaders: []string{
 			"X-Request-ID",
 			"X-Response-Time",
+			"Content-Disposition",
 		},
 		AllowCredentials: true,
 		MaxAge:           utils.CORSMaxAge,

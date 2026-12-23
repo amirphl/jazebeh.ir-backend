@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/amirphl/Yamata-no-Orochi/internal/querylog"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"github.com/lib/pq"
@@ -47,6 +49,7 @@ LEFT JOIN bundle_audience_exclusions AS excluded
 WHERE member.selection_id = ?
 	  AND (audience.id IS NULL OR audience.phone_number IS NULL OR BTRIM(audience.phone_number) = ''
 	   OR NOT (audience.tags @> ARRAY[member.assigned_tag_id]::integer[])
+	   OR EXISTS (SELECT 1 FROM blocked_audiences AS blocked WHERE blocked.audience_id = member.audience_id)
 	   -- Keep this guard aligned with models.SmartTargetingAllowedColors. A
 	   -- selection.calculation_id points to the Test-sampling table, not the
 	   -- capacity-calculation table; joining it to the latter can accidentally
@@ -54,9 +57,9 @@ WHERE member.selection_id = ?
 	   OR (
 	       LOWER(BTRIM(COALESCE(campaign.spec->>'platform', ''))) = 'sms'
 	       AND (
-	           (line.provider = 'candoo' AND (audience.color IS NULL OR audience.color <> 'black'))
+	           (line.smart_targeting_color_selection = 'black' AND (audience.color IS NULL OR audience.color <> 'black'))
 	           OR
-	           (COALESCE(line.provider, 'payamsms') <> 'candoo'
+	           (COALESCE(line.smart_targeting_color_selection, 'white-then-pink') <> 'black'
 	             AND (audience.color IS NULL OR audience.color <> ALL(ARRAY['white', 'pink']::text[])))
 	       )
 	   )
@@ -97,7 +100,7 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) getDB(ctx context.C
 func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) Save(
 	ctx context.Context,
 	selection *models.CampaignTargetingTestSampleSelection,
-) error {
+) (err error) {
 	if selection == nil || selection.CalculationID <= 0 || selection.CampaignID == 0 || selection.BundleID == 0 ||
 		selection.Generation <= 0 ||
 		selection.EffectiveAudienceCount < 0 ||
@@ -116,6 +119,10 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) Save(
 		seen[member.AudienceID] = struct{}{}
 	}
 	db := r.getDB(ctx)
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("CampaignTargetingTestSampleSelection.Save", time.Since(start), err, "", "")
+	}()
 	if err := db.Omit("Members").Create(selection).Error; err != nil {
 		return err
 	}
@@ -138,8 +145,11 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ByID(
 	if id <= 0 {
 		return nil, nil
 	}
+	start := time.Now()
 	var selection models.CampaignTargetingTestSampleSelection
-	if err := r.getDB(ctx).First(&selection, id).Error; err != nil {
+	err := r.getDB(ctx).First(&selection, id).Error
+	querylog.LogQuery("CampaignTargetingTestSampleSelection.ByID", time.Since(start), err, "", "")
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
@@ -158,8 +168,11 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ByCalculationID(
 	if calculationID <= 0 {
 		return nil, nil
 	}
+	start := time.Now()
 	var selection models.CampaignTargetingTestSampleSelection
-	if err := r.getDB(ctx).Where("calculation_id = ?", calculationID).First(&selection).Error; err != nil {
+	err := r.getDB(ctx).Where("calculation_id = ?", calculationID).First(&selection).Error
+	querylog.LogQuery("CampaignTargetingTestSampleSelection.ByCalculationID", time.Since(start), err, "", "")
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
@@ -184,7 +197,7 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) loadMembers(
 // ReserveForCampaign is called in the campaign-finalization transaction while
 // the caller holds the Bundle UPDATE lock. It never turns preview history into
 // a permanent bundle allocation; cancellation can release these rows.
-func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ReserveForCampaign(ctx context.Context, campaign *models.Campaign) error {
+func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ReserveForCampaign(ctx context.Context, campaign *models.Campaign) (err error) {
 	if campaign == nil || campaign.ID == 0 || campaign.BundleID == nil || *campaign.BundleID == 0 ||
 		campaign.ActiveSmartTargetingTestSelectionID == nil {
 		return ErrSmartTargetingTestSelectionUnavailable
@@ -198,6 +211,10 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ReserveForCampaign(
 		return ErrSmartTargetingTestSelectionUnavailable
 	}
 	db := r.getDB(ctx)
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("CampaignTargetingTestSampleSelection.ReserveForCampaign", time.Since(start), err, "", "")
+	}()
 	var activeCount int64
 	if err := db.Model(&models.CampaignTargetingTestSampleReservation{}).
 		Where("campaign_id = ? AND selection_id = ? AND state = 'active'", campaign.ID, selection.ID).
@@ -264,8 +281,11 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ActiveReservedForCa
 		return nil, ErrSmartTargetingTestSelectionUnavailable
 	}
 	activeReservations := make([]models.CampaignTargetingTestSampleReservation, 0, len(selection.Members))
-	if err := activeReservationsForUpdateQuery(r.getDB(ctx), campaignID, selectionID).
-		Find(&activeReservations).Error; err != nil {
+	start := time.Now()
+	err = activeReservationsForUpdateQuery(r.getDB(ctx), campaignID, selectionID).
+		Find(&activeReservations).Error
+	querylog.LogQuery("CampaignTargetingTestSampleSelection.ActiveReservedForCampaign", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	if len(activeReservations) != len(selection.Members) {
@@ -302,8 +322,10 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) Materialize(
 		return err
 	}
 	now := utils.UTCNow()
+	start := time.Now()
 	result := materializeActiveReservationsQuery(r.getDB(ctx), campaignID, selectionID).
 		Updates(map[string]any{"state": "materialized", "materialized_at": now})
+	querylog.LogQuery("CampaignTargetingTestSampleSelection.Materialize", time.Since(start), result.Error, "", "")
 	if result.Error != nil {
 		return result.Error
 	}
@@ -355,8 +377,11 @@ func (r *CampaignTargetingTestSampleSelectionRepositoryImpl) ReleaseForCampaign(
 		}
 	}
 	now := utils.UTCNow()
-	return releaseActiveTestReservationsQuery(db, campaignID).
+	start := time.Now()
+	err := releaseActiveTestReservationsQuery(db, campaignID).
 		Updates(map[string]any{"state": "released", "released_at": now}).Error
+	querylog.LogQuery("CampaignTargetingTestSampleSelection.ReleaseForCampaign", time.Since(start), err, "", "")
+	return err
 }
 
 func activeTestReservationBundleIDsQuery(db *gorm.DB, campaignID uint) *gorm.DB {

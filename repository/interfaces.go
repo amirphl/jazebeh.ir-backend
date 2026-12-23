@@ -52,6 +52,7 @@ type AudienceProfileRepository interface {
 	ByID(ctx context.Context, id uint) (*models.AudienceProfile, error)
 	ByIDs(ctx context.Context, ids []int64) ([]*models.AudienceProfile, error)
 	ByUID(ctx context.Context, uid string) (*models.AudienceProfile, error)
+	// ByUIDs resolves Excel campaign targets and excludes globally blocked profiles.
 	ByUIDs(ctx context.Context, uids []string) ([]*models.AudienceProfile, error)
 	SelectCampaignCandidates(
 		ctx context.Context,
@@ -67,6 +68,8 @@ type LineNumberRepository interface {
 	ByID(ctx context.Context, id uint) (*models.LineNumber, error)
 	ByUUID(ctx context.Context, uuid string) (*models.LineNumber, error)
 	ByValue(ctx context.Context, value string) (*models.LineNumber, error)
+	ListActiveByCustomerID(ctx context.Context, customerID uint) ([]*models.LineNumber, error)
+	ByValueForCustomer(ctx context.Context, customerID uint, value string) (*models.LineNumber, error)
 	Update(ctx context.Context, line *models.LineNumber) error
 	UpdateBatch(ctx context.Context, lines []*models.LineNumber) error
 }
@@ -140,7 +143,9 @@ type BundleRepository interface {
 
 // CampaignRepository defines the interface for campaign data access
 type CampaignRepository interface {
+	ByFilterForDisplay(ctx context.Context, filter models.CampaignFilter, orderBy string, limit, offset int) ([]*models.Campaign, error)
 	Repository[models.Campaign, models.CampaignFilter]
+	TitleExistsInBundle(ctx context.Context, bundleID uint, title string, excludeID uint) (bool, error)
 	ByID(ctx context.Context, id uint) (*models.Campaign, error)
 	ByUUID(ctx context.Context, uuid string) (*models.Campaign, error)
 	ByCustomerID(ctx context.Context, customerID uint, limit, offset int) ([]*models.Campaign, error)
@@ -158,8 +163,7 @@ type CampaignRepository interface {
 	CountByStatus(ctx context.Context, status models.CampaignStatus) (int, error)
 	GetPendingApproval(ctx context.Context, limit, offset int) ([]*models.Campaign, error)
 	GetScheduledCampaigns(ctx context.Context, from, to time.Time) ([]*models.Campaign, error)
-	AggregateClickCountsByCampaignIDs(ctx context.Context, campaignIDs []uint) (map[uint]int64, error)
-	AggregateClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint, startDate, endDate time.Time) (map[uint]int64, error)
+	ClickCountsByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]int64, error)
 	AggregateTotalSentByCustomerIDs(ctx context.Context, customerIDs []uint) (map[uint]uint64, error)
 }
 
@@ -177,6 +181,7 @@ type WalletRepository interface {
 
 // TransactionRepository defines the interface for transaction data access
 type TransactionRepository interface {
+	LatestCampaignFinalizations(ctx context.Context, campaignIDs []uint) ([]*models.Transaction, error)
 	Repository[models.Transaction, models.TransactionFilter]
 	HasCompletedCampaignPartialRefund(ctx context.Context, customerID, campaignID uint) (bool, error)
 	ByID(ctx context.Context, id uint) (*models.Transaction, error)
@@ -226,6 +231,34 @@ type TransactionRepository interface {
 		customerID uint,
 		orderBy string,
 	) ([]*AgencyCustomerDiscountAggregate, error)
+}
+
+// CampaignBilledPriceFactorReader reads the pricing facts frozen in a
+// campaign's finalization reservation.
+type CampaignBilledPriceFactorReader interface {
+	CampaignBilledPriceFactors(ctx context.Context, campaignID uint) (*float64, *float64, error)
+}
+
+// TransactionInvoiceRepository defines persistence operations for editable
+// transaction invoices and their ordered line items.
+type TransactionInvoiceRepository interface {
+	Create(ctx context.Context, invoice *models.TransactionInvoice, items []*models.TransactionInvoiceItem) error
+	ByTransactionID(ctx context.Context, transactionID uint) (*models.TransactionInvoice, error)
+	UpdateWithItems(ctx context.Context, invoice *models.TransactionInvoice, items []*models.TransactionInvoiceItem, replaceItems bool) error
+	SoftDelete(ctx context.Context, invoiceID uint, deletedAt time.Time) error
+}
+
+// TransactionInvoicePDFRepository tracks private rendered PDF revisions.
+type TransactionInvoicePDFRepository interface {
+	FindReady(ctx context.Context, invoiceID uint, revisionDigest string) (*models.TransactionInvoicePDF, error)
+	CreateStaging(ctx context.Context, pdf *models.TransactionInvoicePDF) error
+	PromoteStaged(ctx context.Context, id uuid.UUID, fileSHA256 string) error
+	MarkDeletePending(ctx context.Context, id uuid.UUID) error
+	MarkObsoleteRevisions(ctx context.Context, invoiceID uint, currentRevisionDigest string) error
+	MarkAllDeletePending(ctx context.Context, invoiceID uint) error
+	ListCleanupCandidates(ctx context.Context, stagingBefore time.Time, limit int) ([]*models.TransactionInvoicePDF, error)
+	ByID(ctx context.Context, id uuid.UUID) (*models.TransactionInvoicePDF, error)
+	DeleteCleanupCandidate(ctx context.Context, id uuid.UUID, stagingBefore time.Time) error
 }
 
 // ACLChangeRequestRepository defines operations for maker-checker requests.
@@ -292,15 +325,6 @@ type CryptoDepositRepository interface {
 	Update(ctx context.Context, deposit *models.CryptoDeposit) error
 }
 
-// DepositReceiptRepository defines data access for offline deposit receipts.
-type DepositReceiptRepository interface {
-	Save(ctx context.Context, receipt *models.DepositReceipt) error
-	Update(ctx context.Context, receipt *models.DepositReceipt) error
-	ByID(ctx context.Context, id uint) (*models.DepositReceipt, error)
-	ByUUID(ctx context.Context, uuid string) (*models.DepositReceipt, error)
-	List(ctx context.Context, f models.DepositReceiptFilter, limit, offset int, order string) ([]*models.DepositReceipt, error)
-}
-
 // AgencyDiscountRepository defines the interface for agency discount data access
 type AgencyDiscountRepository interface {
 	Repository[models.AgencyDiscount, models.AgencyDiscountFilter]
@@ -341,6 +365,8 @@ type CampaignSelectedTagRepository interface {
 		bundleID, campaignID uint,
 		search string,
 		capacity *int64,
+		minBundlePersonaFitScore, minTestPhaseAvgCTR, minOverallAvgCTR *float64,
+		usedInCampaignOnly bool,
 		sortBy, sortDirection string,
 		limit, offset int,
 	) ([]*models.SmartTargetingTagRow, int64, error)
@@ -585,6 +611,11 @@ type ShortLinkRepository interface {
 // ExternalShortLinkSyncRepository atomically imports external clicks and advances their cursor.
 type ExternalShortLinkSyncRepository interface {
 	Cursor(ctx context.Context, source string) (int64, error)
+	// ImportPage imports the page, quarantines with its payload any row the
+	// ordered cursor cannot carry, and records the highest click ID the page
+	// accounted for. throughClickID is the caller's proposed cursor and is only
+	// a floor: a page can never move the cursor past a row it did not account
+	// for, so a malformed page cannot stall or skip the import.
 	ImportPage(ctx context.Context, source string, clicks []models.ExternalShortLinkClick, throughClickID int64) error
 }
 

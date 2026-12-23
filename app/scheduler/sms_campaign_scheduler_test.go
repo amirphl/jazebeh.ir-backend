@@ -60,17 +60,18 @@ func TestRunOrderedSMSBatchPipelineBoundsSendsAndProcessesInOrder(t *testing.T) 
 				}
 				return SMSProviderSendResult{}, nil
 			},
-			func(result smsSendBatchResult) {
+			func(result smsSendBatchResult) error {
 				mu.Lock()
 				processed = append(processed, result.batch.sequence)
 				mu.Unlock()
+				return nil
 			},
 		)
 	}()
 
 	seen := map[int]bool{}
 	deadline := time.After(time.Second)
-	for len(seen) < 3 {
+	for len(seen) < 2 {
 		select {
 		case sequence := <-started:
 			seen[sequence] = true
@@ -78,6 +79,13 @@ func TestRunOrderedSMSBatchPipelineBoundsSendsAndProcessesInOrder(t *testing.T) 
 			t.Fatalf("timed out waiting for sends; started=%v", seen)
 		}
 	}
+	select {
+	case seq := <-started:
+		close(firstRelease)
+		t.Fatalf("admitted batch %d before the first result was persisted", seq)
+	case <-time.After(25 * time.Millisecond):
+	}
+
 	mu.Lock()
 	if maxActive > 2 {
 		t.Fatalf("max concurrent sends=%d, want <=2", maxActive)
@@ -121,6 +129,122 @@ type stubSMSCampaignStatusJobRepo struct {
 	updateFn func(context.Context, *models.CampaignStatusJob) error
 }
 
+type payamPublicationJobs struct {
+	*stubSMSCampaignStatusJobRepo
+	final bool
+}
+
+func (s *payamPublicationJobs) DeliveryStatusFinalExceptJob(_ context.Context, campaignID, jobID uint) (bool, error) {
+	if campaignID != 77 || jobID != 10 {
+		return false, fmt.Errorf("unexpected finality lookup")
+	}
+	return s.final, nil
+}
+
+type payamPublicationResults struct {
+	repository.SMSStatusResultRepository
+}
+
+func (payamPublicationResults) AggregateByCampaign(context.Context, uint) (*repository.SMSStatusAggregates, error) {
+	return &repository.SMSStatusAggregates{AggregatedTotalRecords: 1}, nil
+}
+
+type payamPublicationCampaigns struct {
+	repository.ProcessedCampaignRepository
+}
+
+func (payamPublicationCampaigns) ByID(context.Context, uint) (*models.ProcessedCampaign, error) {
+	return &models.ProcessedCampaign{ID: 77, CampaignID: 99, IsCurrent: true}, nil
+}
+
+func (payamPublicationCampaigns) UpdateMeta(context.Context, *models.ProcessedCampaign) error {
+	return nil
+}
+
+type payamPublicationBot struct {
+	BotClient
+	calls int
+	fail  bool
+}
+
+func (s *payamPublicationBot) PushCampaignStatistics(ctx context.Context, _ uint, _ map[string]any) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.calls++
+	if s.fail {
+		return errors.New("publication unavailable")
+	}
+	return nil
+}
+
+func TestPayamStatusBatchRequiresExactlyTheRequestedIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		items []PayamStatusResponse
+		valid bool
+	}{
+		{"complete unordered", []PayamStatusResponse{{TrackingID: "b"}, {TrackingID: "a"}}, true},
+		{"empty", nil, false},
+		{"partial", []PayamStatusResponse{{TrackingID: "a"}}, false},
+		{"unexpected", []PayamStatusResponse{{TrackingID: "a"}, {TrackingID: "c"}}, false},
+		{"duplicate", []PayamStatusResponse{{TrackingID: "a"}, {TrackingID: "a"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validatePayamStatusBatch([]string{"a", "b"}, tc.items); (err == nil) != tc.valid {
+				t.Fatalf("validation error = %v", err)
+			}
+		})
+	}
+}
+
+func TestPayamPublicationRetriesWithEmptyCursorAfterDeadline(t *testing.T) {
+	jobs := &payamPublicationJobs{stubSMSCampaignStatusJobRepo: &stubSMSCampaignStatusJobRepo{}, final: true}
+	bot := &payamPublicationBot{fail: true}
+	s := &SMSCampaignScheduler{jobRepo: jobs, resRepo: payamPublicationResults{}, pcRepo: payamPublicationCampaigns{}, botClient: bot}
+	job := &models.CampaignStatusJob{ID: 10, ProcessedCampaignID: 77, TrackingIDs: pq.StringArray{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.handleStatusJob(ctx, job, ""); err == nil || job.ExecutedAt != nil || job.RetryCount != 1 {
+		t.Fatalf("failed publication: err=%v executed=%v retries=%d", err, job.ExecutedAt, job.RetryCount)
+	}
+	bot.fail = false
+	if err := s.handleStatusJob(context.Background(), job, ""); err != nil {
+		t.Fatal(err)
+	}
+	if bot.calls != 2 || job.ExecutedAt == nil || job.Error != nil {
+		t.Fatalf("publication retry: calls=%d executed=%v error=%v", bot.calls, job.ExecutedAt, job.Error)
+	}
+}
+
+func TestSMSStatusGroupStopsAfterRetryableFailure(t *testing.T) {
+	jobs := &stubSMSCampaignStatusJobRepo{}
+	client := &stubSMSClient{getTokenFn: func(context.Context) (string, error) { return "token", nil }, fetchStatusFn: func(context.Context, string, []string) (PayamStatusFetchResult, error) {
+		return PayamStatusFetchResult{}, errors.New("provider unavailable")
+	}}
+	s := &SMSCampaignScheduler{jobRepo: jobs, smsClient: client, logger: log.New(io.Discard, "", 0)}
+	first := &models.CampaignStatusJob{ID: 1, ProcessedCampaignID: 77, TrackingIDs: pq.StringArray{"a"}}
+	second := &models.CampaignStatusJob{ID: 2, ProcessedCampaignID: 77, TrackingIDs: pq.StringArray{"b"}}
+	s.processSMSStatusJobGroup(context.Background(), []*models.CampaignStatusJob{first, second})
+	if first.RetryCount != 1 || second.RetryCount != 0 || len(jobs.updated) != 1 {
+		t.Fatalf("later job ran before retry: first=%d second=%d updates=%d", first.RetryCount, second.RetryCount, len(jobs.updated))
+	}
+}
+
+func TestSMSStatusGroupStopsWhenTerminalFailureCannotBePersisted(t *testing.T) {
+	jobs := &stubSMSCampaignStatusJobRepo{updateFn: func(context.Context, *models.CampaignStatusJob) error { return errors.New("database unavailable") }}
+	client := &stubSMSClient{getTokenFn: func(context.Context) (string, error) { return "token", nil }, fetchStatusFn: func(context.Context, string, []string) (PayamStatusFetchResult, error) {
+		return PayamStatusFetchResult{}, errors.New("provider unavailable")
+	}}
+	s := &SMSCampaignScheduler{jobRepo: jobs, smsClient: client, logger: log.New(io.Discard, "", 0)}
+	first := &models.CampaignStatusJob{ID: 1, ProcessedCampaignID: 77, RetryCount: 2, TrackingIDs: pq.StringArray{"a"}}
+	second := &models.CampaignStatusJob{ID: 2, ProcessedCampaignID: 77, TrackingIDs: pq.StringArray{"b"}}
+	s.processSMSStatusJobGroup(context.Background(), []*models.CampaignStatusJob{first, second})
+	if second.RetryCount != 0 {
+		t.Fatal("later job ran after terminal failure could not be persisted")
+	}
+}
+
 type interleavedSMSCampaignStatusJobRepo struct {
 	*stubSMSCampaignStatusJobRepo
 	called bool
@@ -146,14 +270,20 @@ type stubSMSAudienceProfileRepo struct {
 
 func TestAudienceSelectionAllowedColorsSeparatesSmartCandooFromStandardCandoo(t *testing.T) {
 	smart := dto.BotGetCampaignResponse{Platform: models.CampaignPlatformSMS, TargetingMethod: models.CampaignAudienceTargetingSmart}
-	if colors := audienceSelectionAllowedColors(smart, models.SMSProviderCandoo); len(colors) != 1 || colors[0] != "black" {
+	if colors := audienceSelectionAllowedColors(smart, models.SMSProviderCandoo, models.SmartTargetingColorBlack); len(colors) != 1 || colors[0] != "black" {
 		t.Fatalf("Smart Targeting Candoo colors = %v, want [black]", colors)
 	}
+	if colors := audienceSelectionAllowedColors(smart, models.SMSProviderPayamSMS, models.SmartTargetingColorBlack); len(colors) != 1 || colors[0] != "black" {
+		t.Fatalf("PayamSMS with black selection = %v", colors)
+	}
+	if colors := audienceSelectionAllowedColors(smart, models.SMSProviderCandoo, models.SmartTargetingColorWhiteThenPink); len(colors) != 2 || colors[0] != "white" || colors[1] != "pink" {
+		t.Fatalf("Candoo with white/pink selection = %v", colors)
+	}
 	standard := dto.BotGetCampaignResponse{Platform: models.CampaignPlatformSMS, TargetingMethod: models.CampaignAudienceTargetingStandard}
-	if colors := audienceSelectionAllowedColors(standard, models.SMSProviderCandoo); len(colors) != 0 {
+	if colors := audienceSelectionAllowedColors(standard, models.SMSProviderCandoo, models.SmartTargetingColorBlack); len(colors) != 0 {
 		t.Fatalf("standard Candoo colors = %v, want unrestricted", colors)
 	}
-	if colors := audienceSelectionAllowedColors(standard, models.SMSProviderPayamSMS); len(colors) != 2 || colors[0] != "white" ||
+	if colors := audienceSelectionAllowedColors(standard, models.SMSProviderPayamSMS, models.SmartTargetingColorBlack); len(colors) != 2 || colors[0] != "white" ||
 		colors[1] != "pink" {
 		t.Fatalf("standard PayamSMS colors = %v, want [white pink]", colors)
 	}

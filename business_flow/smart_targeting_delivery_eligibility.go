@@ -8,10 +8,8 @@ import (
 	"github.com/amirphl/Yamata-no-Orochi/repository"
 )
 
-// smartTargetingAllowedColorsForCampaign resolves the sender provider before
-// deriving audience eligibility. Missing or retired line configuration keeps
-// the historic PayamSMS-safe behavior; a configured Candoo line uses the
-// black-only Smart Targeting policy.
+// smartTargetingAllowedColorsForCampaign resolves the sender line's color
+// selection. Missing line configuration defaults to white and pink.
 func smartTargetingAllowedColorsForCampaign(
 	ctx context.Context,
 	lineNumberRepo repository.LineNumberRepository,
@@ -21,19 +19,19 @@ func smartTargetingAllowedColorsForCampaign(
 		return nil, nil
 	}
 
-	provider := models.SMSProviderPayamSMS
+	selection := models.SmartTargetingColorWhiteThenPink
 	if lineNumberRepo != nil && campaign.Spec.LineNumber != nil {
 		lineNumber := strings.TrimSpace(*campaign.Spec.LineNumber)
 		if lineNumber != "" {
-			line, err := lineNumberRepo.ByValue(ctx, lineNumber)
+			line, err := lineNumberRepo.ByValueForCustomer(ctx, campaign.CustomerID, lineNumber)
 			if err != nil {
-				return nil, err
+				return nil, lineNumberAccessBusinessError(err)
 			}
-			if line != nil && line.Provider == models.SMSProviderCandoo {
-				provider = models.SMSProviderCandoo
+			if line != nil && line.SmartTargetingColorSelection != "" {
+				selection = line.SmartTargetingColorSelection
 			}
 		}
 	}
 
-	return models.SmartTargetingAllowedColors(campaign.Spec.Platform, provider), nil
+	return models.SmartTargetingAllowedColors(campaign.Spec.Platform, selection), nil
 }

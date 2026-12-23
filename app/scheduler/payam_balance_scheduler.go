@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/amirphl/Yamata-no-Orochi/config"
+	"github.com/amirphl/Yamata-no-Orochi/app/services"
 )
 
 const (
@@ -16,34 +16,64 @@ const (
 	maxPayamBalanceThresholdTomans     = int64(922_337_203_685_477_580)
 )
 
-// PayamBalanceScheduler monitors the provider account independently from
-// campaign dispatch. Alert state is deliberately process-local: a scheduler
-// restart sends a fresh immediate warning if the account remains low.
-type PayamBalanceScheduler struct {
-	client   PayamBalanceClient
-	notifier NotificationSender
-	adminCfg config.AdminConfig
-	logger   *log.Logger
+type balanceClient interface {
+	FetchBalance(context.Context) (int64, error)
+}
 
-	interval          time.Duration
-	thresholdRial     int64
-	maxAlertDelay     time.Duration
-	now               func() time.Time
-	warningRetryDelay func(int) time.Duration
+type providerBalanceScheduler struct {
+	adminNotifier services.AdminNotifier
+	client        balanceClient
+	providerName  string
+	logPrefix     string
+
+	logger *log.Logger
+
+	interval      time.Duration
+	thresholdRial int64
+	maxAlertDelay time.Duration
+	now           func() time.Time
 
 	nextAlertAt time.Time
 	alertLevel  int
 }
 
+// PayamBalanceScheduler monitors the provider account independently from
+// campaign dispatch. Alert state is deliberately process-local: a scheduler
+// restart sends a fresh immediate warning if the account remains low.
+type PayamBalanceScheduler struct {
+	*providerBalanceScheduler
+}
+
 func NewPayamBalanceScheduler(
+	adminNotifier services.AdminNotifier,
 	client PayamBalanceClient,
-	notifier NotificationSender,
-	adminCfg config.AdminConfig,
 	logger *log.Logger,
 	interval time.Duration,
 	thresholdTomans int64,
 	maxAlertDelay time.Duration,
 ) *PayamBalanceScheduler {
+	return &PayamBalanceScheduler{providerBalanceScheduler: newProviderBalanceScheduler(
+		adminNotifier,
+		client,
+		"PayamSMS",
+		"payamsms",
+		logger,
+		interval,
+		thresholdTomans,
+		maxAlertDelay,
+	)}
+}
+
+func newProviderBalanceScheduler(
+	adminNotifier services.AdminNotifier,
+	client balanceClient,
+	providerName string,
+	logPrefix string,
+	logger *log.Logger,
+	interval time.Duration,
+	thresholdTomans int64,
+	maxAlertDelay time.Duration,
+) *providerBalanceScheduler {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -59,24 +89,26 @@ func NewPayamBalanceScheduler(
 	if maxAlertDelay < interval {
 		maxAlertDelay = interval
 	}
-	return &PayamBalanceScheduler{
-		client:            client,
-		notifier:          notifier,
-		adminCfg:          adminCfg,
-		logger:            logger,
-		interval:          interval,
-		thresholdRial:     thresholdTomans * 10,
-		maxAlertDelay:     maxAlertDelay,
-		now:               time.Now,
-		warningRetryDelay: payamRetryBackoffDelay,
+	return &providerBalanceScheduler{
+		adminNotifier: adminNotifier,
+		client:        client,
+		providerName:  providerName,
+		logPrefix:     logPrefix,
+
+		logger:        logger,
+		interval:      interval,
+		thresholdRial: thresholdTomans * 10,
+		maxAlertDelay: maxAlertDelay,
+		now:           time.Now,
 	}
 }
 
-func (s *PayamBalanceScheduler) Start(parent context.Context) func() {
+func (s *providerBalanceScheduler) Start(parent context.Context) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	s.logger.Printf(
-		"payamsms balance monitor: started interval=%s threshold_tomans=%s max_alert_interval=%s",
+		"%s balance monitor: started interval=%s threshold_tomans=%s max_alert_interval=%s",
+		s.logPrefix,
 		s.interval,
 		formatPayamTomans(s.thresholdRial),
 		s.maxAlertDelay,
@@ -98,19 +130,19 @@ func (s *PayamBalanceScheduler) Start(parent context.Context) func() {
 	return func() { cancel(); <-done }
 }
 
-func (s *PayamBalanceScheduler) runOnce(ctx context.Context) {
+func (s *providerBalanceScheduler) runOnce(ctx context.Context) {
 	if s.client == nil {
-		s.logger.Printf("payamsms balance monitor: client is not configured")
+		s.logger.Printf("%s balance monitor: client is not configured", s.logPrefix)
 		return
 	}
 	balanceRial, err := s.client.FetchBalance(ctx)
 	if err != nil {
-		s.logger.Printf("payamsms balance monitor: fetch failed: %v", err)
+		s.logger.Printf("%s balance monitor: fetch failed: %v", s.logPrefix, err)
 		return
 	}
 	if balanceRial >= s.thresholdRial {
 		if s.alertLevel > 0 {
-			s.logger.Printf("payamsms balance monitor: balance recovered balance_tomans=%s", formatPayamTomans(balanceRial))
+			s.logger.Printf("%s balance monitor: balance recovered balance_tomans=%s", s.logPrefix, formatPayamTomans(balanceRial))
 		}
 		s.alertLevel = 0
 		s.nextAlertAt = time.Time{}
@@ -121,21 +153,15 @@ func (s *PayamBalanceScheduler) runOnce(ctx context.Context) {
 	if !s.nextAlertAt.IsZero() && now.Before(s.nextAlertAt) {
 		return
 	}
-	if len(s.adminCfg.ActiveMobiles()) == 0 {
-		s.logger.Printf(
-			"payamsms balance monitor: balance is low (%s TMN) but no active admin mobiles are configured",
-			formatPayamTomans(balanceRial),
-		)
-		return
-	}
 
 	message := fmt.Sprintf(
-		"WARNING: PayamSMS balance is low: %s TMN (threshold: %s TMN).",
+		"WARNING: %s balance is low: %s TMN (threshold: %s TMN).",
+		s.providerName,
 		formatPayamTomans(balanceRial),
 		formatPayamTomans(s.thresholdRial),
 	)
 	if err := s.sendWarning(ctx, message); err != nil {
-		s.logger.Printf("payamsms balance monitor: warning notification failed: %v", err)
+		s.logger.Printf("%s balance monitor: warning notification failed: %v", s.logPrefix, err)
 		return
 	}
 
@@ -143,34 +169,15 @@ func (s *PayamBalanceScheduler) runOnce(ctx context.Context) {
 	s.alertLevel++
 	s.nextAlertAt = now.Add(delay)
 	s.logger.Printf(
-		"payamsms balance monitor: low balance warning sent balance_tomans=%s next_alert_at=%s",
+		"%s balance monitor: low balance warning sent balance_tomans=%s next_alert_at=%s",
+		s.logPrefix,
 		formatPayamTomans(balanceRial),
 		s.nextAlertAt.Format(time.RFC3339),
 	)
 }
 
-func (s *PayamBalanceScheduler) sendWarning(ctx context.Context, message string) error {
-	if s.notifier == nil {
-		return fmt.Errorf("notification service is not configured")
-	}
-	mobiles := s.adminCfg.ActiveMobiles()
-	var err error
-	for attempt := 0; ; attempt++ {
-		err = s.notifier.SendSMSBulk(ctx, mobiles, message, nil)
-		if !isPayamRetryableError(err) {
-			return err
-		}
-		if payamRetryMaxAttempts > 0 && attempt+1 >= payamRetryMaxAttempts {
-			return err
-		}
-		delay := payamRetryBackoffDelay(attempt)
-		if s.warningRetryDelay != nil {
-			delay = s.warningRetryDelay(attempt)
-		}
-		if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
-			return ctx.Err()
-		}
-	}
+func (s *providerBalanceScheduler) sendWarning(ctx context.Context, message string) error {
+	return services.NotifyAdmin(ctx, s.adminNotifier, message)
 }
 
 func formatPayamTomans(rials int64) string {

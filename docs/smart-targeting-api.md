@@ -8,7 +8,7 @@ Bundle ownership. Routes use the `/api/v1` prefix and return the common
 
 | Method and path | Purpose |
 |---|---|
-| `GET /bundles/{id}/smart-targeting/tags` | Browse a Bundle’s selectable tags before a campaign exists. |
+| `GET /bundles/{id}/smart-targeting/tags` | Browse a Bundle’s selectable tags before a campaign exists, optionally with campaign selection state. |
 | `GET /campaigns/{uuid}/smart-targeting/tags` | Browse tags plus the campaign’s complete selection state. |
 | `GET /campaigns/{uuid}/smart-targeting/selection` | Read the ordered persisted selection. |
 | `PUT /campaigns/{uuid}/smart-targeting/selection` | Atomically replace the complete ordered selection. |
@@ -19,6 +19,9 @@ Bundle ownership. Routes use the `/api/v1` prefix and return the common
 | `POST /campaigns/{uuid}/smart-targeting/test-sampling-preview` | Start a new immutable asynchronous Test-phase sampling generation. |
 | `GET /campaigns/{uuid}/smart-targeting/test-sampling-preview` | Read the current/latest sampling job state. |
 | `GET /campaigns/{uuid}/smart-targeting/test-sampling-preview/{calculation_id}` | Read one historical sampling job. |
+| `POST /campaigns/{uuid}/smart-targeting/execution-audience-calculations` | Start or reuse an asynchronous, non-reserving Execution audience calculation. |
+| `GET /campaigns/{uuid}/smart-targeting/execution-audience-calculations` | Read the current Execution calculation state. |
+| `GET /campaigns/{uuid}/smart-targeting/execution-audience-calculations/{calculation_id}` | Read one historical Execution calculation. |
 
 The path column above omits the shared `/api/v1` prefix for readability.
 
@@ -35,6 +38,24 @@ Both tag-list endpoints accept:
 - `page_size`: 1–100, default 20; `limit` is a compatibility alias and is
   ignored when `page_size` is supplied.
 
+The Bundle-scoped list additionally accepts:
+
+- `selected_campaign_uuid`: optional UUID of a campaign that belongs to the
+  authenticated customer and to the same Bundle. Supplying it adds that
+  campaign’s saved selection and scheduler attribution to the response but does
+  not filter the table by itself;
+- `used_in_campaign`: optional `true`/`false` filter; `true` returns only tags
+  saved in the `selected_campaign_uuid` selection. Omitted or `false` lists
+  every available tag. Only `true` and `false` are accepted
+  (case-insensitive); other values fail with `INVALID_USED_IN_CAMPAIGN`.
+
+Filtering requires campaign context: `used_in_campaign=true` without a campaign
+UUID fails with `MISSING_SELECTED_CAMPAIGN_UUID`, and a campaign belonging to
+another Bundle fails with `CAMPAIGN_BUNDLE_MISMATCH`; both are HTTP 400.
+Unknown or non-owned campaigns keep the existing campaign lookup behavior.
+`used_in_campaign` and `capacity` are applied before pagination, so
+`pagination.total` counts the filtered rows.
+
 `bundle_persona_fit_score` requires a completed Bundle evaluation.
 `test_phase_avg_ctr` reads the last materialized Bundle/tag Test result and is
 null until at least one attributed delivery exists. Sorting by that field uses
@@ -42,12 +63,17 @@ the materialized value, with unavailable rows last.
 
 The effective tag source is resolved per Bundle:
 
-- if the Bundle has a current completed smart-tag evaluation, the complete
-  score snapshot supplies tag metadata, capacity, fit score, and explanation
-  fields;
+- if the Bundle has at least one current score whose tag is active, the completed
+  score snapshot supplies the fit score and explanation fields, while tag name,
+  display title, persona, and capacity are read from the live `tags` row;
 - otherwise, active live `tags` rows are used and evaluation fields are null.
 
-Sources are never partially merged. An unevaluated Bundle defaults to tag ID
+Tag metadata is therefore always current: renaming a tag or changing its
+audience count is visible immediately without waiting for a new evaluation.
+Sources are never partially merged, so a tag created after the evaluation does
+not appear while any scored tag remains active. If all scored tags become
+inactive, the endpoint falls back to the full active catalog, including newer
+tags, and reports `evaluation_available: false`. An unevaluated Bundle defaults to tag ID
 ascending. An evaluated Bundle defaults to fit score descending with tag ID as
 the stable tie-breaker.
 
@@ -55,13 +81,29 @@ The campaign-scoped list returns `selected_tag_ids` for the entire selection,
 not just the current page, plus `selected_tag_count` and
 `selected_raw_capacity`. The ID array retains the customer’s selection order
 independently of the table’s current search, sort, and pagination. The Bundle
-endpoint has no campaign selection and returns an empty selection summary.
+endpoint returns the same three fields whenever `selected_campaign_uuid` is
+supplied; without campaign context it returns an empty selection summary.
 
 Each tag row also exposes materialized aggregate fields:
 
 - `total_test_selected_count`, `total_test_sent_count`,
   `total_test_delivered_count`, and `total_test_click_count`;
 - `test_phase_avg_ctr`, calculated as total clicks divided by total deliveries.
+
+Rows also report selection and attribution state:
+
+- `used_in_bundle` is true only when the scheduler materialized an audience
+  attribution for that Bundle/tag in a running, interrupted, executed, or
+  expired campaign; Test and Execution phases both count. Saved selection alone
+  does not set it;
+- `selected` and `used_in_campaign` are true when the tag is saved in the
+  campaign supplying the current list context, and are false when that context
+  is absent. The pair is intentionally redundant so both names stay meaningful
+  for clients and for the `used_in_campaign` filter;
+- `attributed_audience_count` counts persisted scheduler attributions for the
+  context campaign, Bundle, and tag across Test and Execution records, so it is
+  zero for a selected tag the scheduler has not reached yet and zero without
+  campaign context. It is not limited to a phase or campaign status.
 
 The campaign-scoped endpoint additionally exposes `selected_count`,
 `sent_count`, `delivered_count`, `click_count`, and `test_campaign_ctr`. These
@@ -96,9 +138,12 @@ It selects from the entire filtered order, not a visible page, and replaces the
 complete selection. If fewer rows match than requested, all matching rows are
 selected. `count` must be between 1 and 10,000.
 
-`selected_raw_capacity` sums the capacity snapshot stored for each selected
-tag. It does not deduplicate audiences shared across tags and is not the exact
-usable capacity.
+`selected_raw_capacity` sums the current `tags.audience_count` for selected tags
+available in the tag table, excluding inactive and otherwise unavailable tags.
+It covers the entire available selection regardless of search, capacity filter,
+or pagination; `selected_tag_count` still counts all persisted selections.
+Null capacities contribute zero. It does not deduplicate
+audiences shared across tags and is not the exact usable capacity.
 
 ## Exact capacity calculations
 
@@ -138,16 +183,29 @@ Count fields are present only for a current calculated generation, so missing
 is distinct from a real zero. A calculation is current only while its selected
 tags, score classes, platform eligibility, Test Bundle-exclusion mode,
 algorithm/input fingerprint, Bundle allocation fingerprint, and expiry still
-match. SMS generations count only white/pink audiences. Smart Targeting Test
+match. SMS generations use the sender line's `smart_targeting_color_selection`:
+`black` selects black audiences; `white-then-pink` selects white and pink.
+Missing line configuration defaults to white/pink. This setting is independent
+of the SMS provider and does not change standard SMS targeting. Smart Targeting Test
 generations also exclude the Bundle audience-exclusion list. Generations
 normally expire after 24 hours; a scheduled campaign extends expiry to at
 least 24 hours after its scheduled time.
 
-Changing selection or score classes makes previous results stale. Approved and
+Globally blocked audiences are excluded from capacity calculations, candidate
+selection, and final reservation rechecks in addition to the eligibility rules
+below. Standard tag-based and Excel/UID targeting apply the same global denylist.
+Persisted allocations and delivery history remain readable.
+
+Changing selected tags, score classes, or line color selection makes previous results stale. Approved and
 not-yet-materialized campaign allocations are deducted to close the
 approval-to-scheduler reservation gap. Campaign cost/finalization, approval,
 and Execution preparation require a current exact capacity and can return a
 pending/recalculation conflict. Test sampling itself does not.
+
+A compatibility path can retain a complete, already reserved Test selection
+for a finalized Candoo campaign when its current line selection is black. Its
+historical records do not distinguish a pre-policy selection from a later
+selection made before a line's color setting changed.
 
 ## Campaign fields
 
@@ -228,8 +286,9 @@ Bundle-allocation fingerprint. Editing sampling inputs or changing Bundle
 allocation state makes the preview stale; starting an exact-capacity generation
 by itself does not.
 
-Finalization requires a current preview with at least one satisfied tag and a
-current exact-capacity generation. Under the Bundle lock it activates a
+Finalization requires a current preview with at least one satisfied tag; Test
+pricing and finalization do not require a separate exact-capacity generation.
+Under the Bundle lock it activates a
 releasable reservation for the exact persisted snapshot. At scheduler time,
 that reservation is materialized into the normal Bundle audience allocation
 ledger and the scheduler sends those stored audiences in the saved order; it
@@ -246,14 +305,19 @@ sample before runtime, without making abandoned preview history permanent.
 ## Execution-phase ordering
 
 For `phase: "execution"`, `sample_size_per_tag` has no effect. Requested
-audience count must not exceed the current exact usable capacity. Eligible
-audiences are discovered at campaign finalization by `normalized_score DESC`,
-null scores last, with audience ID as the stable tie-breaker. The expensive
-discovery scan happens before the Bundle critical section. The short final
-transaction rechecks the allocation fingerprint, Bundle exclusions,
-phone/tag/color eligibility, active reservations, and permanent allocations,
-then persists an immutable header plus the exact ordered, attributed members
-with the waiting-for-approval/funds transition.
+audience count must not exceed the current exact usable capacity. Start an
+Execution audience calculation, then poll its collection or ID-specific
+endpoint. A process with
+`SMART_TARGETING_EXECUTION_CALCULATION_SCHEDULER_ENABLED=true` performs the
+expensive non-reserving scan. Finalization must use a `ready` calculation whose
+`is_current` is true and `recalculation_required` is false; it does not run the
+scan synchronously. The calculation selects by `normalized_score DESC`, null
+scores last, with audience ID as the stable tie-breaker.
+
+The short final transaction rechecks the calculation's allocation fingerprint,
+Bundle exclusions, phone/tag/color eligibility, active reservations, and
+permanent allocations, then persists an immutable header plus the exact
+ordered, attributed members with the waiting-for-approval/funds transition.
 
 At scheduler time that reservation is materialized into the normal Bundle
 allocation ledger and used for best-effort sending; unreachable recipients are
@@ -277,7 +341,11 @@ Bundle's Test Campaigns. Overall CTR is scoped to the same Bundle across both
 eligible phases; both divide clicking audiences by delivered audiences and
 remain null when the delivery denominator is zero.
 
-The Execution tag table's default order is materialized Test CTR descending,
-then Bundle persona-fit score descending for tags without Test CTR, then tag ID
-as the stable database-order fallback. Selecting tags snapshots display title,
-capacity, persona-fit score, Test CTR, and overall CTR for historical reports.
+The campaign-scoped tag table for an Execution campaign defaults to materialized
+Test CTR descending, then Bundle persona-fit score descending for tags without
+Test CTR, then tag ID as the stable database-order fallback. The Bundle-scoped
+list keeps its own default order (tag ID ascending for an unevaluated Bundle,
+persona-fit score descending otherwise) even when the supplied campaign is in
+the Execution phase, so browser state stays stable across campaigns. Selecting
+tags snapshots the current display title, capacity, persona-fit score, Test CTR,
+and overall CTR for historical reports.

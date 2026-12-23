@@ -88,3 +88,29 @@ https://docs.oxapay.com/webhook
 - Migration path
   - Start with role-based enforcement; then add per-admin allow/deny overrides (keep report-only toggle to ease rollout).
   - Backfill permission map for existing routes and run in “report-only” mode to surface gaps before strict enforcement.
+
+## Arshia
+
+### Scheduled SMS line access
+
+- [ ] If needed, check that the campaign owner still has access to the selected
+  active line before scheduled SMS dispatch. This would prevent sends after an
+  assignment is revoked or a line is deactivated.
+
+### Transaction invoice refactoring
+
+- [ ] Move the transaction invoice repository interface from `repository/interfaces.go`
+  into the transaction invoice repository file.
+- [ ] Move transaction invoice and transaction flows out of the payment flow into
+  their own dedicated flows.
+- [ ] Define invoice PDF locks in `repository/` instead of the services folder.
+
+### Transaction invoice PDF sandbox
+
+- Restore Chromium sandbox isolation for invoice PDF rendering. The current
+  renderer uses `--no-sandbox` and runs in the API container, so browser
+  processes share its access to environment variables and mounted files.
+- Evaluate a private renderer container or a narrower host and seccomp policy
+  that permits Chromium's sandbox without granting broad `SYS_ADMIN` access
+  to the API container. Verify Persian PDF output and the full download flow
+  under the selected deployment settings.

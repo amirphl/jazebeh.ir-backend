@@ -239,6 +239,12 @@ def fetch_current_processed_campaign(cur, campaign_id: int) -> ProcessedCampaign
 
 def fetch_campaign_snapshot(cur, processed: ProcessedCampaign) -> CampaignSnapshot:
     cur.execute(
+        "SELECT DISTINCT COALESCE(provider, 'payamsms') FROM sent_sms WHERE processed_campaign_id = %s",
+        (processed.processed_campaign_id,),
+    )
+    if any(str(row[0]).strip().lower() != "payamsms" for row in cur.fetchall()):
+        raise RuntimeError("PayamSMS recovery does not support campaigns with other SMS providers")
+    cur.execute(
         """
         SELECT DISTINCT tracking_id, (phone_number <> '') AS was_submitted
         FROM sent_sms
@@ -490,11 +496,12 @@ def aggregate_statuses(statuses: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
     return {
         "aggregatedTotalRecords": len(rows),
-        # This deliberately mirrors the scheduler SQL, including 0 == 0.
+        # Match the scheduler: a fully delivered message has at least one part.
         "aggregatedTotalSent": sum(
             1
             for row in rows
             if row["total_parts"] is not None
+            and row["total_parts"] > 0
             and row["total_delivered_parts"] is not None
             and row["total_parts"] == row["total_delivered_parts"]
         ),

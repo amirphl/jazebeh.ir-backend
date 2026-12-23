@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 type AdminCampaignFlow interface {
 	ListCampaigns(ctx context.Context, filter dto.AdminListCampaignsFilter) (*dto.AdminListCampaignsResponse, error)
 	GetCampaign(ctx context.Context, id uint) (*dto.AdminGetCampaignResponse, error)
+	ResolveCampaignForAdminRead(ctx context.Context, id uint) (*AdminCampaignReadContext, error)
+	GetCampaignReview(ctx context.Context, id uint) (*dto.AdminCampaignReviewDetail, error)
 	ApproveCampaign(ctx context.Context, req *dto.AdminApproveCampaignRequest) (*dto.AdminApproveCampaignResponse, error)
 	RejectCampaign(ctx context.Context, req *dto.AdminRejectCampaignRequest) (*dto.AdminRejectCampaignResponse, error)
 	CancelCampaign(ctx context.Context, req *dto.AdminCancelCampaignRequest) (*dto.AdminCancelCampaignResponse, error)
@@ -35,6 +38,7 @@ type AdminCampaignFlow interface {
 
 // AdminCampaignFlowImpl implements the campaign business flow
 type AdminCampaignFlowImpl struct {
+	adminNotifier        services.AdminNotifier
 	campaignRepo         repository.CampaignRepository
 	customerRepo         repository.CustomerRepository
 	walletRepo           repository.WalletRepository
@@ -47,6 +51,7 @@ type AdminCampaignFlowImpl struct {
 	segmentPriceRepo     repository.SegmentPriceFactorRepository
 	pagePriceRepo        repository.PagePriceRepository
 	selectedTagRepo      repository.CampaignSelectedTagRepository
+	reviewRepo           repository.CampaignReviewRepository
 	notifier             services.NotificationService
 	adminConfig          config.AdminConfig
 	messageConfig        config.MessageConfig
@@ -81,6 +86,7 @@ var adminTehranLoc *time.Location = time.FixedZone("Asia/Tehran", 3*3600+1800)
 
 // NewAdminCampaignFlow creates a new campaign flow instance
 func NewAdminCampaignFlow(
+	adminNotifier services.AdminNotifier,
 	campaignRepo repository.CampaignRepository,
 	customerRepo repository.CustomerRepository,
 	walletRepo repository.WalletRepository,
@@ -101,6 +107,7 @@ func NewAdminCampaignFlow(
 	cacheConfig config.CacheConfig,
 ) AdminCampaignFlow {
 	return &AdminCampaignFlowImpl{
+		adminNotifier:        adminNotifier,
 		campaignRepo:         campaignRepo,
 		customerRepo:         customerRepo,
 		walletRepo:           walletRepo,
@@ -119,6 +126,16 @@ func NewAdminCampaignFlow(
 		cacheConfig:          cacheConfig,
 		rc:                   rc,
 		db:                   db,
+	}
+}
+
+// SetCampaignReviewRepository connects review reconciliation to the shared
+// approval transaction without widening the constructor used by unrelated
+// admin flows. When absent, approval still works but leaves review rows
+// untouched.
+func (s *AdminCampaignFlowImpl) SetCampaignReviewRepository(reviewRepo repository.CampaignReviewRepository) {
+	if s != nil {
+		s.reviewRepo = reviewRepo
 	}
 }
 
@@ -193,17 +210,16 @@ func (s *AdminCampaignFlowImpl) ListCampaigns(
 		}, err)
 		return nil, NewBusinessError("ADMIN_LIST_CAMPAIGNS_FAILED", "Failed to list campaigns", err)
 	}
-	// Click counts and stats
-	campaignIDs := make([]uint, 0, len(rows))
-	for _, c := range rows {
-		campaignIDs = append(campaignIDs, c.ID)
-	}
-	clickCounts, err := s.campaignRepo.AggregateClickCountsByCampaignIDs(ctx, campaignIDs)
-	if err != nil {
-		logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignList, "Admin listed campaigns", false, nil, map[string]any{
-			"status": filter.Status,
-		}, err)
-		return nil, NewBusinessError("ADMIN_LIST_CAMPAIGNS_FAILED", "Failed to aggregate click counts", err)
+	var reviewSummaries map[uint]models.CampaignReviewSummary
+	if s.reviewRepo != nil && len(rows) > 0 {
+		campaignIDs := make([]uint, 0, len(rows))
+		for _, campaign := range rows {
+			campaignIDs = append(campaignIDs, campaign.ID)
+		}
+		reviewSummaries, err = s.reviewRepo.SummariesByCampaignIDs(ctx, campaignIDs)
+		if err != nil {
+			return nil, NewBusinessError("ADMIN_LIST_CAMPAIGNS_FAILED", "Failed to load campaign review summaries", err)
+		}
 	}
 
 	items := make([]dto.AdminGetCampaignResponse, 0, len(rows))
@@ -219,9 +235,9 @@ func (s *AdminCampaignFlowImpl) ListCampaigns(
 		if c.Bundle != nil {
 			bundleTitle = &c.Bundle.Title
 		}
-		clicks := clickCounts[c.ID]
-		totalClicks := clicks
-		clickRate := computeClickRate(clicks, parseAggregatedTotalSentFromMap(stats))
+		// Click counts and rates are materialized by the ClickRateScheduler.
+		totalClicks := c.ClickCount
+		clickRate := c.ClickRate
 		platformBasePrice, err := s.resolvePlatformBasePriceForAdminList(ctx, c.Spec.Platform, platformBasePrices)
 		if err != nil {
 			logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignList, "Admin listed campaigns", false, nil, map[string]any{
@@ -273,6 +289,7 @@ func (s *AdminCampaignFlowImpl) ListCampaigns(
 			AudienceGrades: campaignAudienceGradesOrDefault(c.Spec.AudienceGrades),
 
 			TargetAudienceExcelFileUUID: c.Spec.TargetAudienceExcelFileUUID,
+			ReviewSummary:               campaignReviewSummaryDTO(c.ID, reviewSummaries, s.reviewRepo != nil),
 		})
 	}
 	totalPages := int((total64 + int64(limit) - 1) / int64(limit))
@@ -297,6 +314,25 @@ func (s *AdminCampaignFlowImpl) ListCampaigns(
 	return resp, nil
 }
 
+// AdminCampaignReadContext contains the identity needed by admin read adapters.
+type AdminCampaignReadContext struct {
+	CustomerID   uint
+	CampaignUUID string
+	BundleID     *uint
+}
+
+// ResolveCampaignForAdminRead resolves the server-owned context for admin reports.
+func (s *AdminCampaignFlowImpl) ResolveCampaignForAdminRead(ctx context.Context, id uint) (*AdminCampaignReadContext, error) {
+	c, err := s.campaignRepo.ByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, ErrCampaignNotFound
+	}
+	return &AdminCampaignReadContext{CustomerID: c.CustomerID, CampaignUUID: c.UUID.String(), BundleID: c.BundleID}, nil
+}
+
 // GetCampaign retrieves a single campaign by ID for admin
 func (s *AdminCampaignFlowImpl) GetCampaign(ctx context.Context, id uint) (*dto.AdminGetCampaignResponse, error) {
 	c, err := s.campaignRepo.ByID(ctx, id)
@@ -312,13 +348,9 @@ func (s *AdminCampaignFlowImpl) GetCampaign(ctx context.Context, id uint) (*dto.
 	if len(c.Statistics) > 0 {
 		_ = json.Unmarshal(c.Statistics, &stats)
 	}
-	clickCounts, err := s.campaignRepo.AggregateClickCountsByCampaignIDs(ctx, []uint{id})
-	if err != nil {
-		return nil, NewBusinessError("ADMIN_GET_CAMPAIGN_FAILED", "Failed to aggregate click counts", err)
-	}
-	clicks := clickCounts[id]
-	totalClicks := clicks
-	clickRate := computeClickRate(clicks, parseAggregatedTotalSentFromMap(stats))
+	// Click counts and rates are materialized by the ClickRateScheduler.
+	totalClicks := c.ClickCount
+	clickRate := c.ClickRate
 	metaPlatform, metaSegment, metaLine, err := s.readCampaignPriceFactorsFromMetadata(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -364,6 +396,26 @@ func (s *AdminCampaignFlowImpl) GetCampaign(ctx context.Context, id uint) (*dto.
 		bundleTitle = &c.Bundle.Title
 	}
 
+	var settingsName *string
+	if c.Spec.PlatformSettingsID != nil && *c.Spec.PlatformSettingsID != 0 && s.platformSettingsRepo != nil {
+		settings, err := s.platformSettingsRepo.ByID(ctx, *c.Spec.PlatformSettingsID)
+		if err != nil {
+			return nil, NewBusinessError("ADMIN_GET_CAMPAIGN_FAILED", "Failed to get platform settings", err)
+		}
+		if settings != nil {
+			settingsName = settings.Name
+		}
+	}
+	var totalSent, totalDelivered *uint64
+	if value, ok := stats["aggregatedTotalRecords"].(float64); ok {
+		if n, valid := parseAggregatedTotalSentFloat(value); valid {
+			totalSent = &n
+		}
+	}
+	if n, ok := parseAggregatedTotalSent(c.Statistics); ok {
+		totalDelivered = &n
+	}
+
 	resp := &dto.AdminGetCampaignResponse{
 		ID:                    c.ID,
 		UUID:                  c.UUID.String(),
@@ -388,6 +440,9 @@ func (s *AdminCampaignFlowImpl) GetCampaign(ctx context.Context, id uint) (*dto.
 		LineNumber:            c.Spec.LineNumber,
 		MediaUUID:             c.Spec.MediaUUID,
 		PlatformSettingsID:    c.Spec.PlatformSettingsID,
+		PlatformSettingsName:  settingsName,
+		TotalSent:             totalSent,
+		TotalDelivered:        totalDelivered,
 		Platform:              c.Spec.Platform,
 		PlatformBasePrice:     &platformBasePrice,
 		Budget:                c.Spec.Budget,
@@ -525,15 +580,57 @@ func (s *AdminCampaignFlowImpl) ApproveCampaign(
 		return nil, NewBusinessError("ADMIN_APPROVE_CAMPAIGN_FAILED", "campaign_id is required", nil)
 	}
 
+	campaign, customer, err := s.approveCampaign(ctx, campaignApprovalInput{
+		campaignID: req.CampaignID,
+		comment:    req.Comment,
+		source:     "admin_campaign_approve",
+		operation:  "approve_campaign_budget_consume",
+	})
+	if err != nil {
+		logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignApproved, "Admin approved campaign", false, nil, map[string]any{
+			"campaign_id": req.CampaignID,
+		}, err)
+		return nil, NewBusinessError("ADMIN_APPROVE_CAMPAIGN_FAILED", "Failed to approve campaign", err)
+	}
+
+	logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignApproved, "Admin approved campaign", true, &customer.ID, map[string]any{
+		"campaign_id": campaign.ID,
+		"comment":     req.Comment,
+	}, nil)
+	return &dto.AdminApproveCampaignResponse{Message: "Campaign approved successfully"}, nil
+}
+
+// campaignApprovalInput describes one approval attempt. The same transaction
+// serves administrator and review-driven approval so both paths share the
+// schedule, bundle, targeting, platform-settings and wallet safeguards.
+type campaignApprovalInput struct {
+	campaignID uint
+	comment    *string
+	source     string
+	operation  string
+	review     *models.CampaignReview
+	at         time.Time
+}
+
+// approveCampaign performs the approval transaction and returns the updated
+// campaign plus its owning customer for post-commit notifications.
+func (s *AdminCampaignFlowImpl) approveCampaign(
+	ctx context.Context,
+	input campaignApprovalInput,
+) (*models.Campaign, *models.Customer, error) {
 	var campaign *models.Campaign
-	var customer models.Customer
+	var customer *models.Customer
+	approvedAt := input.at.UTC()
+	if approvedAt.IsZero() {
+		approvedAt = utils.UTCNow()
+	}
 
 	err := repository.WithTransaction(ctx, s.db, func(txCtx context.Context) error {
-		if err := repository.LockCampaignForUpdate(txCtx, req.CampaignID); err != nil {
+		if err := repository.LockCampaignForUpdate(txCtx, input.campaignID); err != nil {
 			return err
 		}
 		var err error
-		campaign, err = s.campaignRepo.ByID(txCtx, req.CampaignID)
+		campaign, err = s.campaignRepo.ByID(txCtx, input.campaignID)
 		if err != nil {
 			return err
 		}
@@ -579,10 +676,11 @@ func (s *AdminCampaignFlowImpl) ApproveCampaign(
 			return err
 		}
 
-		customer, err = getCustomer(txCtx, s.customerRepo, campaign.CustomerID)
+		loadedCustomer, err := getCustomer(txCtx, s.customerRepo, campaign.CustomerID)
 		if err != nil {
 			return err
 		}
+		customer = &loadedCustomer
 
 		// Find the frozen reservation transaction created during finalize
 		freezeTxs, err := s.transactionRepo.ByFilter(txCtx, models.TransactionFilter{
@@ -623,12 +721,16 @@ func (s *AdminCampaignFlowImpl) ApproveCampaign(
 		}
 
 		meta := map[string]any{
-			"source":      "admin_campaign_approve",
-			"operation":   "approve_campaign_budget_consume",
+			"source":      input.source,
+			"operation":   input.operation,
 			"campaign_id": campaign.ID,
 		}
-		if req.Comment != nil {
-			meta["comment"] = *req.Comment
+		if input.comment != nil {
+			meta["comment"] = *input.comment
+		}
+		if input.review != nil {
+			meta["review_id"] = input.review.ID
+			meta["automatic"] = true
 		}
 		metaBytes, _ := json.Marshal(meta)
 
@@ -682,40 +784,23 @@ func (s *AdminCampaignFlowImpl) ApproveCampaign(
 			return err
 		}
 
+		if input.review != nil {
+			if err := s.resolveReviewForApproval(txCtx, campaign, input.review, approvedAt, amount); err != nil {
+				return err
+			}
+		} else if err := s.supersedeOpenReview(txCtx, campaign, approvedAt); err != nil {
+			return err
+		}
+
 		campaign.Status = models.CampaignStatusApproved
-		campaign.Comment = req.Comment
-		campaign.UpdatedAt = utils.ToPtr(utils.UTCNow())
+		campaign.Comment = input.comment
+		campaign.UpdatedAt = utils.ToPtr(approvedAt)
 		if err := s.campaignRepo.Update(txCtx, *campaign); err != nil {
 			return err
 		}
 		return nil
 	})
-	if err != nil {
-		logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignApproved, "Admin approved campaign", false, nil, map[string]any{
-			"campaign_id": req.CampaignID,
-		}, err)
-		return nil, NewBusinessError("ADMIN_APPROVE_CAMPAIGN_FAILED", "Failed to approve campaign", err)
-	}
-
-	// Notify customer (best-effort, outside transaction)
-	if s.notifier != nil {
-		title := campaign.UUID.String()
-		if campaign.Spec.Title != nil && *campaign.Spec.Title != "" {
-			title = *campaign.Spec.Title
-		}
-		customerMobile := normalizeIranMobile(customer.RepresentativeMobile)
-		msgCustomer := fmt.Sprintf("Your campaign '%s' has been approved.", title)
-		id64 := int64(customer.ID)
-		smsCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = s.notifier.SendSMS(smsCtx, customerMobile, msgCustomer, &id64)
-	}
-
-	logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignApproved, "Admin approved campaign", true, &customer.ID, map[string]any{
-		"campaign_id": campaign.ID,
-		"comment":     req.Comment,
-	}, nil)
-	return &dto.AdminApproveCampaignResponse{Message: "Campaign approved successfully"}, nil
+	return campaign, customer, err
 }
 
 func (s *AdminCampaignFlowImpl) validateApprovalPlatformSettings(ctx context.Context, campaign *models.Campaign) error {
@@ -993,6 +1078,9 @@ func (s *AdminCampaignFlowImpl) RejectCampaign(
 			return err
 		}
 
+		if err := s.supersedeOpenReview(txCtx, campaign, utils.UTCNow()); err != nil {
+			return err
+		}
 		campaign.Status = models.CampaignStatusRejected
 		campaign.Comment = &req.Comment
 		campaign.UpdatedAt = utils.ToPtr(utils.UTCNow())
@@ -1015,29 +1103,7 @@ func (s *AdminCampaignFlowImpl) RejectCampaign(
 		return nil, NewBusinessError("ADMIN_REJECT_CAMPAIGN_FAILED", "Failed to reject campaign", err)
 	}
 
-	// Notify customer and admin (best-effort, outside transaction)
-	if s.notifier != nil {
-		title := campaign.UUID.String()
-		if campaign.Spec.Title != nil && *campaign.Spec.Title != "" {
-			title = *campaign.Spec.Title
-		}
-		customerMobile := normalizeIranMobile(customer.RepresentativeMobile)
-		msgCustomer := strings.TrimSpace(s.messageConfig.CampaignRejectedTemplate)
-		if msgCustomer == "" {
-			msgCustomer = "Your campaign '%s' has been rejected."
-		}
-		if strings.Contains(msgCustomer, "%") {
-			msgCustomer = fmt.Sprintf(msgCustomer, title)
-		}
-		id64 := int64(customer.ID)
-		smsCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = s.notifier.SendSMS(smsCtx, customerMobile, msgCustomer, &id64)
-		adminMsg := fmt.Sprintf("Campaign rejected:\n%s", title)
-		for _, mobile := range s.adminConfig.ActiveMobiles() {
-			_ = s.notifier.SendSMS(smsCtx, mobile, adminMsg, nil)
-		}
-	}
+	s.notifyCampaignRejected(campaign, &customer)
 
 	logAdminAction(ctx, s.auditRepo, models.AuditActionAdminCampaignRejected, "Admin rejected campaign", true, &customer.ID, map[string]any{
 		"campaign_id": campaign.ID,
@@ -1390,23 +1456,7 @@ func (s *AdminCampaignFlowImpl) CancelCampaign(
 		return nil, NewBusinessError("ADMIN_CANCEL_CAMPAIGN_FAILED", "Failed to cancel campaign", err)
 	}
 
-	// Notify customer/admin (best effort)
-	if s.notifier != nil {
-		title := campaign.UUID.String()
-		if campaign.Spec.Title != nil && *campaign.Spec.Title != "" {
-			title = *campaign.Spec.Title
-		}
-		customerMobile := normalizeIranMobile(customer.RepresentativeMobile)
-		msgCustomer := fmt.Sprintf("Your campaign '%s' has been cancelled by admin.", title)
-		id64 := int64(customer.ID)
-		smsCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = s.notifier.SendSMS(smsCtx, customerMobile, msgCustomer, &id64)
-		adminMsg := fmt.Sprintf("Campaign cancelled by admin:\n%s", title)
-		for _, mobile := range s.adminConfig.ActiveMobiles() {
-			_ = s.notifier.SendSMS(smsCtx, mobile, adminMsg, nil)
-		}
-	}
+	s.notifyCampaignCancelled(campaign, &customer)
 
 	logAdminAction(
 		ctx,
@@ -1562,4 +1612,52 @@ func normalizeIranMobile(m string) string {
 		return "98" + m[1:]
 	}
 	return m
+}
+
+func (s *AdminCampaignFlowImpl) notifyCampaignRejected(campaign *models.Campaign, customer *models.Customer) {
+	title := campaign.UUID.String()
+	if campaign.Spec.Title != nil && *campaign.Spec.Title != "" {
+		title = *campaign.Spec.Title
+	}
+	adminMsg := fmt.Sprintf("Campaign rejected:\n%s", title)
+	services.NotifyAdminAsync(log.Default(), s.adminNotifier, adminMsg)
+	// Notify customer and admin (best-effort, outside transaction)
+	if s.notifier != nil {
+		customerMobile := normalizeIranMobile(customer.RepresentativeMobile)
+		msgCustomer := strings.TrimSpace(s.messageConfig.CampaignRejectedTemplate)
+		if msgCustomer == "" {
+			msgCustomer = "Your campaign '%s' has been rejected."
+		}
+		if strings.Contains(msgCustomer, "%") {
+			msgCustomer = fmt.Sprintf(msgCustomer, title)
+		}
+		id64 := int64(customer.ID)
+		smsCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = s.notifier.SendSMS(smsCtx, customerMobile, msgCustomer, &id64)
+		for _, mobile := range s.adminConfig.ActiveMobiles() {
+			_ = s.notifier.SendSMS(smsCtx, mobile, adminMsg, nil)
+		}
+	}
+}
+
+func (s *AdminCampaignFlowImpl) notifyCampaignCancelled(campaign *models.Campaign, customer *models.Customer) {
+	title := campaign.UUID.String()
+	if campaign.Spec.Title != nil && *campaign.Spec.Title != "" {
+		title = *campaign.Spec.Title
+	}
+	adminMsg := fmt.Sprintf("Campaign cancelled by admin:\n%s", title)
+	services.NotifyAdminAsync(log.Default(), s.adminNotifier, adminMsg)
+	// Notify customer/admin (best effort)
+	if s.notifier != nil {
+		customerMobile := normalizeIranMobile(customer.RepresentativeMobile)
+		msgCustomer := fmt.Sprintf("Your campaign '%s' has been cancelled by admin.", title)
+		id64 := int64(customer.ID)
+		smsCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = s.notifier.SendSMS(smsCtx, customerMobile, msgCustomer, &id64)
+		for _, mobile := range s.adminConfig.ActiveMobiles() {
+			_ = s.notifier.SendSMS(smsCtx, mobile, adminMsg, nil)
+		}
+	}
 }

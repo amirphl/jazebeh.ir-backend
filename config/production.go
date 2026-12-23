@@ -34,7 +34,9 @@ type ProductionConfig struct {
 	System             SystemConfig             `json:"system"`
 	PayamSMS           PayamSMSConfig           `json:"payam_sms"`
 	CandooSMS          CandooSMSConfig          `json:"candoo_sms"`
+	PersiaFavaSMS      PersiaFavaSMSConfig      `json:"persiafava_sms"`
 	Bale               BaleConfig               `json:"bale"`
+	BaleAdmin          BaleAdminConfig          `json:"bale_admin"`
 	Rubika             RubikaConfig             `json:"rubika"`
 	Splus              SplusConfig              `json:"splus"`
 	Bot                BotConfig                `json:"bot"`
@@ -43,6 +45,7 @@ type ProductionConfig struct {
 	Crypto             CryptoConfig             `json:"crypto"`
 	Message            MessageConfig            `json:"message"`
 	SmartTagEvaluation SmartTagEvaluationConfig `json:"smart_tag_evaluation"`
+	CampaignReview     CampaignReviewConfig     `json:"campaign_review"`
 	IRHTTPSProxy       string                   `json:"ir_https_proxy"`
 }
 
@@ -363,6 +366,26 @@ type PayamSMSConfig struct {
 	RootAccessToken string `json:"root_access_token"`
 }
 
+type PersiaFavaSMSConfig struct {
+	Enabled              bool          `json:"enabled"`
+	BaseURL              string        `json:"base_url"`
+	APIKey               string        `json:"-"`
+	Timeout              time.Duration `json:"timeout"`
+	MaxRequestsPerSecond int           `json:"max_requests_per_second"`
+	HTTPMaxAttempts      int           `json:"http_max_attempts"`
+}
+
+func loadPersiaFavaSMSConfig() PersiaFavaSMSConfig {
+	return PersiaFavaSMSConfig{
+		Enabled:              getEnvBool("PERSIAFAVA_SMS_ENABLED", false),
+		BaseURL:              getEnvString("PERSIAFAVA_SMS_BASE_URL", "https://sms.persiafava.com/webservice/rest/"),
+		APIKey:               getEnvString("PERSIAFAVA_SMS_API_KEY", ""),
+		Timeout:              getEnvDuration("PERSIAFAVA_SMS_TIMEOUT", 30*time.Second),
+		MaxRequestsPerSecond: getEnvInt("PERSIAFAVA_SMS_MAX_REQUESTS_PER_SECOND", 20),
+		HTTPMaxAttempts:      getEnvInt("PERSIAFAVA_SMS_HTTP_MAX_ATTEMPTS", 3),
+	}
+}
+
 // CandooSMSConfig holds the campaign-scheduler settings for Candoo. It is
 // separate from SMSConfig because a sender line chooses its campaign provider
 // while OTP/notification routing remains globally configured.
@@ -406,6 +429,32 @@ type BaleConfig struct {
 	NajvaDomain  string `json:"najva_domain"`
 }
 
+// BaleAdminConfig configures best-effort admin notifications to a Bale group.
+// It is separate from BaleConfig, which configures campaign messaging through
+// Safir/Najva. BotToken is excluded from JSON so configuration dumps cannot
+// expose the bot credential. ForceLive is a development/staging-only override
+// that makes this notifier send real messages while the rest of the app runs
+// in mock mode; it must never be set in production.
+type BaleAdminConfig struct {
+	Enabled   bool          `json:"enabled"`
+	ForceLive bool          `json:"force_live"`
+	BotToken  string        `json:"-"`
+	ChatID    string        `json:"chat_id"`
+	BaseURL   string        `json:"base_url"`
+	Timeout   time.Duration `json:"timeout"`
+}
+
+func loadBaleAdminConfig() BaleAdminConfig {
+	return BaleAdminConfig{
+		Enabled:   getEnvBool("BALE_ADMIN_ENABLED", false),
+		ForceLive: getEnvBool("BALE_ADMIN_FORCE_LIVE", false),
+		BotToken:  getEnvString("BALE_ADMIN_BOT_TOKEN", ""),
+		ChatID:    getEnvString("BALE_ADMIN_CHAT_ID", ""),
+		BaseURL:   getEnvString("BALE_ADMIN_BASE_URL", "https://tapi.bale.ai"),
+		Timeout:   getEnvDuration("BALE_ADMIN_TIMEOUT", 10*time.Second),
+	}
+}
+
 // RubikaConfig holds credentials for Rubika messaging API.
 type RubikaConfig struct {
 	Token     string `json:"token"`
@@ -424,6 +473,7 @@ type SchedulerConfig struct {
 	CampaignAudienceReportJobTimeout                   time.Duration `json:"campaign_audience_report_job_timeout"`
 	CampaignAudienceReportLeaseDuration                time.Duration `json:"campaign_audience_report_lease_duration"`
 	CampaignAudienceReportStorageRoot                  string        `json:"campaign_audience_report_storage_root"`
+	TransactionInvoicePDFStorageRoot                   string        `json:"transaction_invoice_pdf_storage_root"`
 	CampaignAudienceReportMaxRows                      int64         `json:"campaign_audience_report_max_rows"`
 	CampaignAudienceReportMaxOutputBytes               int64         `json:"campaign_audience_report_max_output_bytes"`
 	CampaignAudienceReportMaxJobsPerCustomer           int64         `json:"campaign_audience_report_max_jobs_per_customer"`
@@ -432,6 +482,9 @@ type SchedulerConfig struct {
 	CampaignExecutionInterval                          time.Duration `json:"campaign_execution_interval"`
 	CampaignExecutionMaxParallelRuns                   int           `json:"campaign_execution_max_parallel_runs"`
 	SMSCampaignBatchSendConcurrency                    int           `json:"sms_campaign_batch_send_concurrency"`
+	BaleCampaignBatchSendConcurrency                   int           `json:"bale_campaign_batch_send_concurrency"`
+	RubikaCampaignBatchSendConcurrency                 int           `json:"rubika_campaign_batch_send_concurrency"`
+	SplusCampaignBatchSendConcurrency                  int           `json:"splus_campaign_batch_send_concurrency"`
 	MessageSendDelay                                   time.Duration `json:"message_send_delay"`
 	MessageSendMockEnabled                             bool          `json:"message_send_mock_enabled"`
 	SmartTargetingCapacitySchedulerEnabled             bool          `json:"smart_targeting_capacity_scheduler_enabled"`
@@ -457,10 +510,32 @@ type SchedulerConfig struct {
 	CampaignRefundReconciliationMaxAttempts            int           `json:"campaign_refund_reconciliation_max_attempts"`
 	CampaignRefundReconciliationRetryBase              time.Duration `json:"campaign_refund_reconciliation_retry_base"`
 	CampaignRefundReconciliationRetryMax               time.Duration `json:"campaign_refund_reconciliation_retry_max"`
+	ClickRateSchedulerEnabled                          bool          `json:"click_rate_scheduler_enabled"`
+	ClickRateSchedulerInterval                         time.Duration `json:"click_rate_scheduler_interval"`
+	ClickRateSchedulerBatchSize                        int           `json:"click_rate_scheduler_batch_size"`
+	ClickRateSchedulerMaxBatchesPerRun                 int           `json:"click_rate_scheduler_max_batches_per_run"`
+	ClickRateSchedulerJobTimeout                       time.Duration `json:"click_rate_scheduler_job_timeout"`
+	CampaignDeliveryRateMonitorEnabled                 bool          `json:"campaign_delivery_rate_monitor_enabled"`
+	CampaignDeliveryRateMonitorSchedule                string        `json:"campaign_delivery_rate_monitor_schedule"`
+	CampaignClickIntegrityMonitorEnabled               bool          `json:"campaign_click_integrity_monitor_enabled"`
+	CampaignClickIntegrityMonitorSchedule              string        `json:"campaign_click_integrity_monitor_schedule"`
+	CampaignMonitorLookbackDays                        int           `json:"campaign_monitor_lookback_days"`
+	CampaignDeliveryRateThreshold                      float64       `json:"campaign_delivery_rate_threshold"`
+	CampaignMonitorNotificationMaxAttempts             int           `json:"campaign_monitor_notification_max_attempts"`
+	CampaignMonitorNotificationRetryDelay              time.Duration `json:"campaign_monitor_notification_retry_delay"`
+	CampaignMonitorJobTimeout                          time.Duration `json:"campaign_monitor_job_timeout"`
 	PayamBalanceMonitorEnabled                         bool          `json:"payam_balance_monitor_enabled"`
 	PayamBalanceMonitorInterval                        time.Duration `json:"payam_balance_monitor_interval"`
 	PayamBalanceMonitorThresholdTomans                 int64         `json:"payam_balance_monitor_threshold_tomans"`
 	PayamBalanceMonitorMaxAlertInterval                time.Duration `json:"payam_balance_monitor_max_alert_interval"`
+	PersiaFavaBalanceMonitorEnabled                    bool          `json:"persiafava_balance_monitor_enabled"`
+	PersiaFavaBalanceMonitorInterval                   time.Duration `json:"persiafava_balance_monitor_interval"`
+	PersiaFavaBalanceMonitorThresholdTomans            int64         `json:"persiafava_balance_monitor_threshold_tomans"`
+	PersiaFavaBalanceMonitorMaxAlertInterval           time.Duration `json:"persiafava_balance_monitor_max_alert_interval"`
+	CandooBalanceMonitorEnabled                        bool          `json:"candoo_balance_monitor_enabled"`
+	CandooBalanceMonitorInterval                       time.Duration `json:"candoo_balance_monitor_interval"`
+	CandooBalanceMonitorThresholdTomans                int64         `json:"candoo_balance_monitor_threshold_tomans"`
+	CandooBalanceMonitorMaxAlertInterval               time.Duration `json:"candoo_balance_monitor_max_alert_interval"`
 }
 
 // ExternalShortLinkConfig controls outbound mapping publication and inbound click synchronization.
@@ -493,6 +568,10 @@ func loadSchedulerConfig() SchedulerConfig {
 			"CAMPAIGN_AUDIENCE_REPORT_STORAGE_ROOT",
 			"data/exports/campaign-audience-reports",
 		),
+		TransactionInvoicePDFStorageRoot: getEnvString(
+			"TRANSACTION_INVOICE_PDF_STORAGE_ROOT",
+			"data/transaction-invoice-pdfs",
+		),
 		CampaignAudienceReportMaxRows:            int64(getEnvInt("CAMPAIGN_AUDIENCE_REPORT_MAX_ROWS", 10_000_000)),
 		CampaignAudienceReportMaxOutputBytes:     int64(getEnvInt("CAMPAIGN_AUDIENCE_REPORT_MAX_OUTPUT_BYTES", 5<<30)),
 		CampaignAudienceReportMaxJobsPerCustomer: int64(getEnvInt("CAMPAIGN_AUDIENCE_REPORT_MAX_JOBS_PER_CUSTOMER", 100)),
@@ -504,6 +583,9 @@ func loadSchedulerConfig() SchedulerConfig {
 		// lock waits and defeats the database connection-pool limit.
 		CampaignExecutionMaxParallelRuns:       getEnvInt("CAMPAIGN_EXECUTION_MAX_PARALLEL_RUNS", 2),
 		SMSCampaignBatchSendConcurrency:        getEnvInt("SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY", 5),
+		BaleCampaignBatchSendConcurrency:       getEnvInt("BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY", 1),
+		RubikaCampaignBatchSendConcurrency:     getEnvInt("RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY", 1),
+		SplusCampaignBatchSendConcurrency:      getEnvInt("SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY", 1),
 		MessageSendDelay:                       getEnvDuration("CAMPAIGN_MESSAGE_SEND_DELAY", 23*time.Millisecond),
 		MessageSendMockEnabled:                 getEnvBool("CAMPAIGN_MESSAGE_SEND_MOCK_ENABLED", false),
 		SmartTargetingCapacitySchedulerEnabled: capacitySchedulerEnabled,
@@ -539,10 +621,32 @@ func loadSchedulerConfig() SchedulerConfig {
 		CampaignRefundReconciliationMaxAttempts:        getEnvInt("CAMPAIGN_REFUND_RECONCILIATION_MAX_ATTEMPTS", 8),
 		CampaignRefundReconciliationRetryBase:          getEnvDuration("CAMPAIGN_REFUND_RECONCILIATION_RETRY_BASE", time.Minute),
 		CampaignRefundReconciliationRetryMax:           getEnvDuration("CAMPAIGN_REFUND_RECONCILIATION_RETRY_MAX", time.Hour),
+		ClickRateSchedulerEnabled:                      getEnvBool("CLICK_RATE_SCHEDULER_ENABLED", true),
+		ClickRateSchedulerInterval:                     getEnvDuration("CLICK_RATE_SCHEDULER_INTERVAL", 2*time.Minute),
+		ClickRateSchedulerBatchSize:                    getEnvInt("CLICK_RATE_SCHEDULER_BATCH_SIZE", 5_000),
+		ClickRateSchedulerMaxBatchesPerRun:             getEnvInt("CLICK_RATE_SCHEDULER_MAX_BATCHES_PER_RUN", 100),
+		ClickRateSchedulerJobTimeout:                   getEnvDuration("CLICK_RATE_SCHEDULER_JOB_TIMEOUT", 30*time.Second),
+		CampaignDeliveryRateMonitorEnabled:             getEnvBool("CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED", true),
+		CampaignDeliveryRateMonitorSchedule:            getEnvString("CAMPAIGN_DELIVERY_RATE_MONITOR_SCHEDULE", "02:00"),
+		CampaignClickIntegrityMonitorEnabled:           getEnvBool("CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED", true),
+		CampaignClickIntegrityMonitorSchedule:          getEnvString("CAMPAIGN_CLICK_INTEGRITY_MONITOR_SCHEDULE", "03:00"),
+		CampaignMonitorLookbackDays:                    getEnvInt("CAMPAIGN_MONITOR_LOOKBACK_DAYS", 5),
+		CampaignDeliveryRateThreshold:                  getEnvFloat("CAMPAIGN_DELIVERY_RATE_THRESHOLD", 0.8),
+		CampaignMonitorNotificationMaxAttempts:         getEnvInt("CAMPAIGN_MONITOR_NOTIFICATION_MAX_ATTEMPTS", 3),
+		CampaignMonitorNotificationRetryDelay:          getEnvDuration("CAMPAIGN_MONITOR_NOTIFICATION_RETRY_DELAY", time.Second),
+		CampaignMonitorJobTimeout:                      getEnvDuration("CAMPAIGN_MONITOR_JOB_TIMEOUT", 15*time.Minute),
 		PayamBalanceMonitorEnabled:                     getEnvBool("PAYAM_BALANCE_MONITOR_ENABLED", true),
 		PayamBalanceMonitorInterval:                    getEnvDuration("PAYAM_BALANCE_MONITOR_INTERVAL", 5*time.Minute),
 		PayamBalanceMonitorThresholdTomans:             getEnvInt64("PAYAM_BALANCE_MONITOR_THRESHOLD_TOMANS", 100_000_000),
 		PayamBalanceMonitorMaxAlertInterval:            getEnvDuration("PAYAM_BALANCE_MONITOR_MAX_ALERT_INTERVAL", time.Hour),
+		PersiaFavaBalanceMonitorEnabled:                getEnvBool("PERSIAFAVA_BALANCE_MONITOR_ENABLED", false),
+		PersiaFavaBalanceMonitorInterval:               getEnvDuration("PERSIAFAVA_BALANCE_MONITOR_INTERVAL", 5*time.Minute),
+		PersiaFavaBalanceMonitorThresholdTomans:        getEnvInt64("PERSIAFAVA_BALANCE_MONITOR_THRESHOLD_TOMANS", 100_000_000),
+		PersiaFavaBalanceMonitorMaxAlertInterval:       getEnvDuration("PERSIAFAVA_BALANCE_MONITOR_MAX_ALERT_INTERVAL", time.Hour),
+		CandooBalanceMonitorEnabled:                    getEnvBool("CANDOO_BALANCE_MONITOR_ENABLED", getEnvBool("CANDOO_SMS_ENABLED", false)),
+		CandooBalanceMonitorInterval:                   getEnvDuration("CANDOO_BALANCE_MONITOR_INTERVAL", 5*time.Minute),
+		CandooBalanceMonitorThresholdTomans:            getEnvInt64("CANDOO_BALANCE_MONITOR_THRESHOLD_TOMANS", 100_000_000),
+		CandooBalanceMonitorMaxAlertInterval:           getEnvDuration("CANDOO_BALANCE_MONITOR_MAX_ALERT_INTERVAL", time.Hour),
 	}
 }
 
@@ -602,9 +706,37 @@ type SmartTagValidationConfig struct {
 	MaxMissingTagCount   int  `json:"max_missing_tag_count"`
 }
 
+// CampaignReviewConfig configures the campaign review stages and the loaded
+// policy bundle. Enforcement is disabled by default, so a deployment that does
+// not opt in keeps sending each finalized campaign to manual admin review.
+type CampaignReviewConfig struct {
+	Diagnostics []CampaignReviewDiagnostic `json:"diagnostics,omitempty"`
+	Enabled     bool                       `json:"enabled"`
+	TestEnabled bool                       `json:"test_enabled"`
+	PolicyFile  string                     `json:"policy_file"`
+	TestTimeout time.Duration              `json:"test_timeout"`
+	Policy      *CampaignReviewPolicy      `json:"policy,omitempty"`
+	AI          CampaignReviewAIConfig     `json:"ai"`
+}
+
+// CampaignReviewAIConfig configures the AI review stage and its Responses API
+// transport. SystemPrompt holds the prompt text read from the path in
+// CAMPAIGN_REVIEW_AI_SYSTEM_PROMPT, which is required whenever AI runs against
+// live services or an enforcement gate is enabled. MaxExplanationChars caps the
+// persisted explanation length so one verbose response cannot bloat the review
+// row.
+type CampaignReviewAIConfig struct {
+	Enabled             bool                 `json:"enabled"`
+	Transport           string               `json:"transport"`
+	SystemPrompt        string               `json:"system_prompt"`
+	MaxExplanationChars int                  `json:"max_explanation_chars"`
+	OpenAI              SmartTagOpenAIConfig `json:"openai"`
+}
+
 const (
 	smartTagPersonaAnalysisSystemPromptFile = "SMART_TAG_EVALUATION_PERSONA_ANALYSIS_SYSTEM_PROMPT"
 	smartTagTagScoringSystemPromptFile      = "SMART_TAG_EVALUATION_TAG_SCORING_SYSTEM_PROMPT"
+	campaignReviewAISystemPromptFile        = "CAMPAIGN_REVIEW_AI_SYSTEM_PROMPT"
 )
 
 // LoadProductionConfig loads and validates configuration from environment variables
@@ -614,6 +746,9 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 		if err := loadEnvFile(); err != nil {
 			return nil, fmt.Errorf("failed to load .env file: %w", err)
 		}
+	}
+	if err := normalizeHTTPProxyEnvironment(); err != nil {
+		return nil, err
 	}
 	environment := strings.ToLower(getEnvString("APP_ENV", "production"))
 	if environment != "production" && environment != "development" && environment != "staging" {
@@ -649,6 +784,39 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load smart tag scoring system prompt: %w", err)
+	}
+	reviewDefault := environment == "development" || environment == "staging"
+	campaignReviewEnabled := getEnvBool("CAMPAIGN_REVIEW_ENABLED", reviewDefault)
+	campaignReviewTestEnabled := getEnvBool("CAMPAIGN_REVIEW_TEST_ENABLED", reviewDefault)
+	campaignReviewPolicyFile := strings.TrimSpace(getEnvString("CAMPAIGN_REVIEW_POLICY_FILE", ""))
+	campaignReviewTestTimeout := getEnvDuration("CAMPAIGN_REVIEW_TEST_TIMEOUT", 120*time.Second)
+	campaignReviewAIEnabled := getEnvBool("CAMPAIGN_REVIEW_AI_ENABLED", reviewDefault)
+	campaignReviewAITransportDefault := "mock"
+	if environment == "production" {
+		campaignReviewAITransportDefault = "live"
+	}
+	campaignReviewAITransport := strings.ToLower(strings.TrimSpace(getEnvString("CAMPAIGN_REVIEW_AI_TRANSPORT", campaignReviewAITransportDefault)))
+	campaignReviewEnforcementEnabled := campaignReviewEnabled || campaignReviewTestEnabled
+	campaignReviewPromptRequired := campaignReviewAIEnabled && (!mockExternal || campaignReviewEnforcementEnabled)
+	campaignReviewPromptPath := strings.TrimSpace(os.Getenv(campaignReviewAISystemPromptFile))
+	promptPathMissing := campaignReviewPromptPath == "" && campaignReviewPromptRequired
+	if campaignReviewPromptPath == "" {
+		campaignReviewPromptPath = campaignReviewAISystemPromptFile
+	}
+	campaignReviewAISystemPrompt, promptErr := readConfigTextFile(campaignReviewPromptPath, campaignReviewPromptRequired)
+	if promptPathMissing {
+		promptErr = fmt.Errorf("campaign review prompt path is missing")
+	}
+	var campaignReviewPolicy *CampaignReviewPolicy
+	var policyErr error
+	if campaignReviewEnforcementEnabled {
+		campaignReviewPolicy, policyErr = LoadCampaignReviewPolicy(campaignReviewPolicyFile)
+		if policyErr == nil {
+			policyErr = ValidateCampaignReviewPolicyEnvironment(campaignReviewPolicy, environment, mockExternal)
+			if policyErr != nil {
+				campaignReviewPolicy = nil
+			}
+		}
 	}
 
 	cfg := &ProductionConfig{
@@ -845,13 +1013,15 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 			GrantType:       getEnvString("PAYAM_SMS_GRANT_TYPE", "password"),
 			RootAccessToken: getEnvString("PAYAM_SMS_ROOT_ACCESS_TOKEN", ""),
 		},
-		CandooSMS: loadCandooSMSConfig(),
+		CandooSMS:     loadCandooSMSConfig(),
+		PersiaFavaSMS: loadPersiaFavaSMSConfig(),
 		Bale: BaleConfig{
 			APIAccessKey: getEnvString("BALE_API_ACCESS_KEY", ""),
-			Provider:     getEnvString("BALE_PROVIDER", "najva"),
+			Provider:     getEnvString("BALE_PROVIDER", "safir"),
 			LegacyDomain: getEnvString("BALE_LEGACY_DOMAIN", "https://safir.bale.ai"),
 			NajvaDomain:  getEnvString("BALE_NAJVA_DOMAIN", "https://sms.najva.com"),
 		},
+		BaleAdmin: loadBaleAdminConfig(),
 		Rubika: RubikaConfig{
 			Token:     getEnvString("RUBIKA_TOKEN", ""),
 			ServiceID: getEnvString("RUBIKA_SERVICE_ID", ""),
@@ -875,9 +1045,10 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 			ClientKeyFile:     getEnvString("EXTERNAL_SHORTLINK_CLIENT_KEY_FILE", ""),
 			CAFile:            getEnvString("EXTERNAL_SHORTLINK_CA_FILE", ""),
 			AllowInsecureHTTP: getEnvBool("EXTERNAL_SHORTLINK_ALLOW_INSECURE_HTTP", false),
-			// This is per redirect-service batch, not the whole allocation. It
-			// needs room for a saturated database pool while remaining bounded.
-			RequestTimeout:      getEnvDuration("EXTERNAL_SHORTLINK_REQUEST_TIMEOUT", 2*time.Minute),
+			// This is per redirect-service request. Keep scheduler recovery
+			// bounded when the external host is unreachable; request retries add
+			// only short jittered delays.
+			RequestTimeout:      getEnvDuration("EXTERNAL_SHORTLINK_REQUEST_TIMEOUT", 30*time.Second),
 			MappingSyncInterval: getEnvDuration("EXTERNAL_SHORTLINK_MAPPING_SYNC_INTERVAL", time.Minute),
 			ClickSyncInterval:   getEnvDuration("EXTERNAL_SHORTLINK_CLICK_SYNC_INTERVAL", 5*time.Minute),
 			MappingBatchSize:    getEnvInt("EXTERNAL_SHORTLINK_MAPPING_BATCH_SIZE", 500),
@@ -946,7 +1117,7 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 				Timeout:              getEnvDuration("SMART_TAG_EVALUATION_OPENAI_TIMEOUT", 120*time.Second),
 				MaxRetries:           getEnvInt("SMART_TAG_EVALUATION_OPENAI_MAX_RETRIES", 3),
 				MaxRequestsPerMinute: getEnvInt("SMART_TAG_EVALUATION_OPENAI_MAX_REQUESTS_PER_MINUTE", 60),
-				HTTPProxy:            getOptionalEnvString("SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY"),
+				HTTPProxy:            getOptionalEnvHTTPProxy("SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY"),
 			},
 			Batching: SmartTagBatchingConfig{
 				TagBatchSize:       getEnvInt("SMART_TAG_EVALUATION_BATCHING_TAG_BATCH_SIZE", 50),
@@ -958,7 +1129,30 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 				MaxMissingTagCount:   getEnvInt("SMART_TAG_EVALUATION_VALIDATION_MAX_MISSING_TAG_COUNT", 1),
 			},
 		},
-		IRHTTPSProxy: getEnvString("IR_HTTPS_PROXY", ""),
+		CampaignReview: CampaignReviewConfig{
+			Enabled:     campaignReviewEnabled,
+			TestEnabled: campaignReviewTestEnabled,
+			PolicyFile:  campaignReviewPolicyFile,
+			TestTimeout: campaignReviewTestTimeout,
+			Policy:      campaignReviewPolicy,
+			AI: CampaignReviewAIConfig{
+				Enabled:             campaignReviewAIEnabled,
+				Transport:           campaignReviewAITransport,
+				SystemPrompt:        campaignReviewAISystemPrompt,
+				MaxExplanationChars: getEnvInt("CAMPAIGN_REVIEW_AI_MAX_EXPLANATION_CHARS", 1000),
+				OpenAI: SmartTagOpenAIConfig{
+					APIKeyEnv:       getEnvString("CAMPAIGN_REVIEW_OPENAI_API_KEY_ENV", "OPENAI_API_KEY"),
+					BaseURL:         getEnvString("CAMPAIGN_REVIEW_OPENAI_BASE_URL", "https://api.openai.com/v1"),
+					Model:           getEnvString("CAMPAIGN_REVIEW_OPENAI_MODEL", ""),
+					ReasoningEffort: getOptionalEnvString("CAMPAIGN_REVIEW_OPENAI_REASONING_EFFORT"),
+					MaxOutputTokens: getEnvInt("CAMPAIGN_REVIEW_OPENAI_MAX_OUTPUT_TOKENS", 2000),
+					Temperature:     getOptionalEnvFloat64("CAMPAIGN_REVIEW_OPENAI_TEMPERATURE"),
+					Timeout:         getEnvDuration("CAMPAIGN_REVIEW_OPENAI_TIMEOUT", 60*time.Second),
+					HTTPProxy:       getOptionalEnvString("CAMPAIGN_REVIEW_OPENAI_HTTP_PROXY"),
+				},
+			},
+		},
+		IRHTTPSProxy: utils.NormalizeHTTPProxy(getEnvString("IR_HTTPS_PROXY", "")),
 	}
 	if mockExternal {
 		cfg.SMS.ProviderDomain = "mock"
@@ -966,6 +1160,7 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 		cfg.Scheduler.MessageSendMockEnabled = true
 		cfg.ExternalShortLink.Mock = true
 		cfg.SmartTagEvaluation.OpenAI.Mock = true
+		cfg.CampaignReview.AI.OpenAI.Mock = cfg.CampaignReview.AI.Transport == "mock"
 		cfg.Atipay.Mock = true
 		if environment == "development" {
 			cfg.Sentry.DSN = ""
@@ -984,6 +1179,13 @@ func LoadProductionConfig() (*ProductionConfig, error) {
 			}
 		}
 	}
+	campaignReviewLiveTransportAllowed := environment == "production" ||
+		(environment == "staging" && mockExternal)
+	if cfg.CampaignReview.AI.Transport != "live" || !campaignReviewLiveTransportAllowed {
+		cfg.CampaignReview.AI.OpenAI.Mock = true
+	}
+
+	cfg.CampaignReview.Diagnostics = campaignReviewDiagnostics(cfg, promptErr, policyErr)
 
 	// Validate the loaded configuration
 	if err := ValidateProductionConfig(cfg); err != nil {
@@ -1064,6 +1266,33 @@ func getOptionalEnvString(key string) *string {
 	return &value
 }
 
+func getOptionalEnvHTTPProxy(key string) *string {
+	value := utils.NormalizeHTTPProxy(os.Getenv(key))
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func normalizeHTTPProxyEnvironment() error {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		value, present := os.LookupEnv(key)
+		if !present {
+			continue
+		}
+		value = utils.NormalizeHTTPProxy(value)
+		if value == "" {
+			_ = os.Unsetenv(key)
+			continue
+		}
+		if _, err := utils.ParseHTTPProxy(value); err != nil {
+			return fmt.Errorf("%s is invalid: %w", key, err)
+		}
+		_ = os.Setenv(key, value)
+	}
+	return nil
+}
+
 func readConfigTextFile(path string, required bool) (string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -1088,6 +1317,15 @@ func getEnvInt(key string, defaultValue int) int {
 func getEnvInt64(key string, defaultValue int64) int64 {
 	if value := os.Getenv(key); value != "" {
 		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return defaultValue
+}
+
+func getEnvFloat(key string, defaultValue float64) float64 {
+	if value := os.Getenv(key); value != "" {
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil {
 			return parsed
 		}
 	}
@@ -1266,8 +1504,42 @@ func ValidateProductionConfig(cfg *ProductionConfig) error {
 			errors = append(errors, "PAYAM_BALANCE_MONITOR_THRESHOLD_TOMANS must be between 1 and 922337203685477580")
 		}
 	}
-	if cfg.Scheduler.SMSCampaignBatchSendConcurrency < 1 || cfg.Scheduler.SMSCampaignBatchSendConcurrency > 5 {
-		errors = append(errors, "SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY must be between 1 and 5")
+	if cfg.Scheduler.CampaignExecutionEnabled && cfg.Scheduler.CandooBalanceMonitorEnabled && !cfg.MockExternal {
+		if strings.TrimSpace(cfg.CandooSMS.APIKey) == "" {
+			errors = append(errors, "CANDOO_SMS_API_KEY is required when CANDOO_BALANCE_MONITOR_ENABLED is true")
+		}
+		if cfg.Scheduler.CandooBalanceMonitorThresholdTomans <= 0 ||
+			cfg.Scheduler.CandooBalanceMonitorThresholdTomans > 922_337_203_685_477_580 {
+			errors = append(errors, "CANDOO_BALANCE_MONITOR_THRESHOLD_TOMANS must be between 1 and 922337203685477580")
+		}
+	}
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{name: "SMS_CAMPAIGN_BATCH_SEND_CONCURRENCY", value: cfg.Scheduler.SMSCampaignBatchSendConcurrency},
+		{name: "BALE_CAMPAIGN_BATCH_SEND_CONCURRENCY", value: cfg.Scheduler.BaleCampaignBatchSendConcurrency},
+		{name: "RUBIKA_CAMPAIGN_BATCH_SEND_CONCURRENCY", value: cfg.Scheduler.RubikaCampaignBatchSendConcurrency},
+		{name: "SPLUS_CAMPAIGN_BATCH_SEND_CONCURRENCY", value: cfg.Scheduler.SplusCampaignBatchSendConcurrency},
+	} {
+		if setting.value < 1 || setting.value > 5 {
+			errors = append(errors, setting.name+" must be between 1 and 5")
+		}
+	}
+	if (cfg.PersiaFavaSMS.Enabled || (cfg.Scheduler.CampaignExecutionEnabled && cfg.Scheduler.PersiaFavaBalanceMonitorEnabled)) && !cfg.MockExternal {
+		if strings.TrimSpace(cfg.PersiaFavaSMS.APIKey) == "" {
+			errors = append(errors, "PERSIAFAVA_SMS_API_KEY is required")
+		}
+		parsed, err := url.Parse(strings.TrimSpace(cfg.PersiaFavaSMS.BaseURL))
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			errors = append(errors, "PERSIAFAVA_SMS_BASE_URL must be an HTTPS URL without credentials, query or fragment")
+		}
+		if cfg.PersiaFavaSMS.Timeout <= 0 || cfg.PersiaFavaSMS.MaxRequestsPerSecond <= 0 || cfg.PersiaFavaSMS.HTTPMaxAttempts <= 0 {
+			errors = append(errors, "PersiaFava timeout, request rate and attempts must be positive")
+		}
+		if cfg.Scheduler.PersiaFavaBalanceMonitorEnabled && (cfg.Scheduler.PersiaFavaBalanceMonitorThresholdTomans <= 0 || cfg.Scheduler.PersiaFavaBalanceMonitorThresholdTomans > 922337203685477580) {
+			errors = append(errors, "PERSIAFAVA_BALANCE_MONITOR_THRESHOLD_TOMANS is invalid")
+		}
 	}
 	if cfg.CandooSMS.Enabled && !cfg.MockExternal {
 		if strings.TrimSpace(cfg.CandooSMS.APIKey) == "" {
@@ -1428,8 +1700,56 @@ func ValidateProductionConfig(cfg *ProductionConfig) error {
 			errors = append(errors, "CAMPAIGN_REFUND_RECONCILIATION retry durations must be positive and max must be at least base")
 		}
 	}
+	if cfg.Scheduler.ClickRateSchedulerEnabled {
+		if cfg.Scheduler.ClickRateSchedulerInterval <= 0 {
+			errors = append(errors, "CLICK_RATE_SCHEDULER_INTERVAL must be positive")
+		}
+		if cfg.Scheduler.ClickRateSchedulerBatchSize <= 0 {
+			errors = append(errors, "CLICK_RATE_SCHEDULER_BATCH_SIZE must be positive")
+		}
+		if cfg.Scheduler.ClickRateSchedulerMaxBatchesPerRun <= 0 {
+			errors = append(errors, "CLICK_RATE_SCHEDULER_MAX_BATCHES_PER_RUN must be positive")
+		}
+		if cfg.Scheduler.ClickRateSchedulerJobTimeout <= 0 {
+			errors = append(errors, "CLICK_RATE_SCHEDULER_JOB_TIMEOUT must be positive")
+		}
+	}
+	if cfg.Scheduler.CampaignDeliveryRateMonitorEnabled || cfg.Scheduler.CampaignClickIntegrityMonitorEnabled {
+		if cfg.Scheduler.CampaignMonitorLookbackDays <= 0 {
+			errors = append(errors, "CAMPAIGN_MONITOR_LOOKBACK_DAYS must be positive")
+		}
+		if cfg.Scheduler.CampaignMonitorNotificationMaxAttempts <= 0 {
+			errors = append(errors, "CAMPAIGN_MONITOR_NOTIFICATION_MAX_ATTEMPTS must be positive")
+		}
+		if cfg.Scheduler.CampaignMonitorNotificationRetryDelay <= 0 || cfg.Scheduler.CampaignMonitorJobTimeout <= 0 {
+			errors = append(errors, "CAMPAIGN_MONITOR notification retry delay and job timeout must be positive")
+		}
+	}
+	if cfg.Scheduler.CampaignDeliveryRateMonitorEnabled {
+		if _, err := time.Parse("15:04", cfg.Scheduler.CampaignDeliveryRateMonitorSchedule); err != nil {
+			errors = append(errors, "CAMPAIGN_DELIVERY_RATE_MONITOR_SCHEDULE must use HH:MM")
+		}
+		if cfg.Scheduler.CampaignDeliveryRateThreshold < 0 || cfg.Scheduler.CampaignDeliveryRateThreshold > 1 {
+			errors = append(errors, "CAMPAIGN_DELIVERY_RATE_THRESHOLD must be between 0 and 1")
+		}
+	}
+	if cfg.Scheduler.CampaignClickIntegrityMonitorEnabled {
+		if _, err := time.Parse("15:04", cfg.Scheduler.CampaignClickIntegrityMonitorSchedule); err != nil {
+			errors = append(errors, "CAMPAIGN_CLICK_INTEGRITY_MONITOR_SCHEDULE must use HH:MM")
+		}
+	}
+
+	if _, err := utils.ParseHTTPProxy(cfg.IRHTTPSProxy); err != nil {
+		errors = append(errors, fmt.Sprintf("IR_HTTPS_PROXY is invalid: %v", err))
+	}
+	if cfg.SmartTagEvaluation.OpenAI.HTTPProxy != nil {
+		if _, err := utils.ParseHTTPProxy(*cfg.SmartTagEvaluation.OpenAI.HTTPProxy); err != nil {
+			errors = append(errors, fmt.Sprintf("SMART_TAG_EVALUATION_OPENAI_HTTP_PROXY is invalid: %v", err))
+		}
+	}
 
 	errors = append(errors, validateExternalShortLinkConfig(cfg.ExternalShortLink)...)
+	errors = append(errors, validateBaleAdminConfig(cfg.BaleAdmin, cfg.MockExternal)...)
 
 	if cfg.SmartTagEvaluation.Enabled {
 		if cfg.SmartTagEvaluation.DailyLimitPerCustomer <= 0 {
@@ -1587,6 +1907,37 @@ func validateExternalShortLinkConfig(cfg ExternalShortLinkConfig) []string {
 	}
 	if cfg.MaxClickPagesPerRun <= 0 {
 		errors = append(errors, "EXTERNAL_SHORTLINK_MAX_CLICK_PAGES_PER_RUN must be positive")
+	}
+	return errors
+}
+
+func validateBaleAdminConfig(cfg BaleAdminConfig, mockExternal bool) []string {
+	if !cfg.Enabled {
+		return nil
+	}
+	var errors []string
+	if cfg.Timeout <= 0 {
+		errors = append(errors, "BALE_ADMIN_TIMEOUT must be positive")
+	}
+	baseURL := strings.TrimSpace(cfg.BaseURL)
+	if baseURL == "" {
+		errors = append(errors, "BALE_ADMIN_BASE_URL is required when BALE_ADMIN_ENABLED is true")
+	} else if parsed, err := url.Parse(baseURL); err != nil ||
+		parsed.Scheme != "https" ||
+		parsed.Hostname() == "" ||
+		parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		errors = append(errors, "BALE_ADMIN_BASE_URL must be an origin URL using HTTPS")
+	}
+	if !mockExternal || cfg.ForceLive {
+		if strings.TrimSpace(cfg.BotToken) == "" {
+			errors = append(errors, "BALE_ADMIN_BOT_TOKEN is required when BALE_ADMIN_ENABLED is true")
+		}
+		if strings.TrimSpace(cfg.ChatID) == "" {
+			errors = append(errors, "BALE_ADMIN_CHAT_ID is required when BALE_ADMIN_ENABLED is true")
+		}
 	}
 	return errors
 }

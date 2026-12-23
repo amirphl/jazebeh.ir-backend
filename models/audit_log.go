@@ -63,6 +63,7 @@ const (
 	AuditActionCampaignReportExportFailed              = "campaign_report_export_failed"
 	AuditActionCampaignAudienceClickReportExported     = "campaign_audience_click_report_exported"
 	AuditActionCampaignAudienceClickReportExportFailed = "campaign_audience_click_report_export_failed"
+	AuditActionCampaignReviewAutoApproved              = "campaign_review_auto_approved"
 	AuditActionBundleCreated                           = "bundle_created"
 	AuditActionBundleCreationFailed                    = "bundle_creation_failed"
 	AuditActionBundleUpdated                           = "bundle_updated"
@@ -122,6 +123,7 @@ const (
 	AuditActionAdminAddInvoiceToTransaction          = "admin_add_invoice_to_transaction"
 	AuditActionAdminDownloadDepositReceiptFile       = "admin_download_deposit_receipt_file"
 	AuditActionAdminUpdateDepositReceiptStatus       = "admin_update_deposit_receipt_status"
+	AuditActionAdminDetachInvoiceFromTransaction     = "admin_detach_invoice_from_transaction"
 	AuditActionAdminAttachInvoiceToTransaction       = "admin_attach_invoice_to_transaction"
 )
 

@@ -23,8 +23,19 @@ import (
 	"github.com/google/uuid"
 )
 
-const campaignTestCooldown = 30 * time.Second
+const campaignTestCooldown = 5 * time.Second
 const asyncCampaignTestSendTimeout = 60 * time.Second
+
+// campaignTestSendDispatchFunc runs one already-built test message. The boolean
+// reports whether provider code was entered, which lets a gated preview record
+// a provider failure as uncertain instead of retrying it and risking a second
+// delivery.
+type campaignTestSendDispatchFunc func(
+	ctx context.Context,
+	platform string,
+	recipient string,
+	send func(context.Context) error,
+) (contacted bool, err error)
 
 func (s *CampaignFlowImpl) SendCampaignTestMessage(
 	ctx context.Context,
@@ -76,6 +87,22 @@ func (s *CampaignFlowImpl) SendCampaignTestMessage(
 	}
 	if content == "" {
 		return nil, NewBusinessError("CAMPAIGN_TEST_SEND_CONTENT_REQUIRED", "campaign content is required", ErrCampaignContentRequired)
+	}
+	if platform == models.CampaignPlatformSMS {
+		if campaign.Spec.LineNumber == nil || strings.TrimSpace(*campaign.Spec.LineNumber) == "" {
+			return nil, NewBusinessError(
+				"CAMPAIGN_LINE_NUMBER_REQUIRED",
+				"Line number is required for SMS campaigns",
+				ErrCampaignLineNumberRequired,
+			)
+		}
+		if _, err := s.fetchAssignedLineNumber(ctx, campaign.CustomerID, campaign.Spec.LineNumber); err != nil {
+			return nil, newLineNumberAccessBusinessError(err)
+		}
+	}
+
+	if s.previewReviewEnabled {
+		return s.sendReviewedCampaignTestMessage(ctx, req, customer, campaign, platform, metadata)
 	}
 
 	ok, ttl, err := s.tryAcquireCampaignTestCooldown(ctx, customer.ID, campaignTestCooldown)
@@ -335,6 +362,17 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 	recipient string,
 	body string,
 ) (softErr error, hardErr error) {
+	return s.deliverCampaignTestMessage(ctx, campaign, platform, recipient, body, s.asyncCampaignTestSendDispatch)
+}
+
+func (s *CampaignFlowImpl) deliverCampaignTestMessage(
+	ctx context.Context,
+	campaign models.Campaign,
+	platform string,
+	recipient string,
+	body string,
+	dispatch campaignTestSendDispatchFunc,
+) (softErr error, hardErr error) {
 	baseCtx := context.Background()
 	if ctx != nil {
 		baseCtx = context.WithoutCancel(ctx)
@@ -349,15 +387,13 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 		if lineNumber == "" {
 			return nil, ErrCampaignLineNumberRequired
 		}
-		if _, err := s.fetchLineNumberPriceFactor(ctx, &lineNumber); err != nil {
-			return nil, err
-		}
-		line, err := s.lineNumberRepo.ByValue(ctx, lineNumber)
+		line, err := s.fetchAssignedLineNumber(ctx, campaign.CustomerID, &lineNumber)
 		if err != nil {
 			return nil, err
 		}
-		if line == nil {
-			return nil, ErrLineNumberNotFound
+		ensureAssigned := func(sendCtx context.Context) error {
+			_, err := s.fetchAssignedLineNumber(sendCtx, campaign.CustomerID, &lineNumber)
+			return err
 		}
 		provider := models.SMSProvider(strings.ToLower(strings.TrimSpace(string(line.Provider))))
 		if provider == "" {
@@ -381,7 +417,13 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 			if customerID <= 0 {
 				return nil, fmt.Errorf("Candoo campaign test send requires a positive customer id")
 			}
-			s.runAsyncCampaignTestSend(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+			if err := ensureAssigned(ctx); err != nil {
+				return nil, err
+			}
+			if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+				if err := ensureAssigned(sendCtx); err != nil {
+					return err
+				}
 				s.logTestSendProxyUsage(platform, recipient)
 				resp, err := client.SendBatch(sendCtx, lineNumber, []scheduler.SMSProviderMessage{{
 					Recipient:          recipient,
@@ -397,7 +439,51 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 					)
 				}
 				return err
-			})
+			}); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
+
+		if provider == models.SMSProviderPersiaFava {
+			client := scheduler.NewPersiaFavaSMSProvider(s.persiaFavaSMSConfig)
+			if s.mockExternal {
+				client = scheduler.NewMockPersiaFavaSMSProvider()
+			} else if strings.TrimSpace(s.irHTTPSProxy) != "" {
+				var err error
+				client, err = scheduler.NewPersiaFavaSMSProviderWithHTTPSProxy(s.persiaFavaSMSConfig, s.irHTTPSProxy)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if readiness, ok := client.(scheduler.SMSProviderReadinessChecker); ok {
+				if err := readiness.Validate(); err != nil {
+					return nil, fmt.Errorf("validate PersiaFava campaign test configuration: %w", err)
+				}
+			}
+			if err := ensureAssigned(ctx); err != nil {
+				return nil, err
+			}
+			if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+				if err := ensureAssigned(sendCtx); err != nil {
+					return err
+				}
+				trackingID := buildProviderTestID("test-sms", campaign.CustomerID)
+				requestID, err := repository.SavePersiaFavaSendIntent(sendCtx, s.db, nil, []string{trackingID})
+				if err != nil {
+					return err
+				}
+				sender, ok := client.(scheduler.PersiaFavaBatchSender)
+				if !ok {
+					return fmt.Errorf("PersiaFava batch sender unavailable")
+				}
+				_, err = sender.SendPersiaFavaBatch(sendCtx, lineNumber, []scheduler.SMSProviderMessage{{
+					Recipient: recipient, Body: body, TrackingID: trackingID,
+				}}, requestID)
+				return err
+			}); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}
 
@@ -405,7 +491,13 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 		if err != nil {
 			return nil, err
 		}
-		s.runAsyncCampaignTestSend(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+		if err := ensureAssigned(ctx); err != nil {
+			return nil, err
+		}
+		if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+			if err := ensureAssigned(sendCtx); err != nil {
+				return err
+			}
 			s.logTestSendProxyUsage(platform, recipient)
 			resp, err := client.SendBatch(sendCtx, lineNumber, []scheduler.PayamSMSItem{{
 				Recipient:  recipient,
@@ -420,7 +512,9 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 				)
 			}
 			return err
-		})
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 
 	case models.CampaignPlatformBale:
@@ -449,7 +543,7 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 			mediaPath = path
 		}
 
-		s.runAsyncCampaignTestSend(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+		if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
 			s.logTestSendProxyUsage(platform, recipient)
 			var fileID *string
 			if mediaPath != "" {
@@ -478,7 +572,9 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 				log.Printf("sendCampaignTestMessageBestEffort: Response from Bale provider: %+v", resp)
 			}
 			return err
-		})
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 
 	case models.CampaignPlatformRubika:
@@ -507,7 +603,7 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 			mediaPath = path
 		}
 
-		s.runAsyncCampaignTestSend(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+		if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
 			s.logTestSendProxyUsage(platform, recipient)
 			var fileID *string
 			if mediaPath != "" {
@@ -531,7 +627,9 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 			}
 
 			return err
-		})
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 
 	case models.CampaignPlatformSPlus:
@@ -557,7 +655,7 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 			mediaPath = path
 		}
 
-		s.runAsyncCampaignTestSend(baseCtx, platform, recipient, func(sendCtx context.Context) error {
+		if _, err := dispatch(baseCtx, platform, recipient, func(sendCtx context.Context) error {
 			s.logTestSendProxyUsage(platform, recipient)
 			var fileID *string
 			if mediaPath != "" {
@@ -588,7 +686,9 @@ func (s *CampaignFlowImpl) sendCampaignTestMessageBestEffort(
 				log.Printf("sendCampaignTestMessageBestEffort: Response from SPlus provider: %+v", resp)
 			}
 			return err
-		})
+		}); err != nil {
+			return nil, err
+		}
 		return nil, nil
 
 	default:
@@ -676,7 +776,7 @@ func (s *CampaignFlowImpl) logTestSendProxyUsage(platform string, recipient stri
 	proxyURL := strings.TrimSpace(s.irHTTPSProxy)
 	if proxyURL == "" {
 		log.Printf(
-			"sendCampaignTestMessageBestEffort: using direct connection for %s test send to %s",
+			"sendCampaignTestMessageBestEffort: using default transport for %s test send to %s (standard proxy environment still applies)",
 			platform,
 			maskPhoneNumber(recipient),
 		)
@@ -688,6 +788,38 @@ func (s *CampaignFlowImpl) logTestSendProxyUsage(platform string, recipient stri
 		maskPhoneNumber(recipient),
 		maskProxyURL(proxyURL),
 	)
+}
+
+// asyncCampaignTestSendDispatch preserves the legacy fire-and-forget test send.
+// The legacy endpoint deliberately does not wait for a provider response, so a
+// queued send reports "contacted" even though no outcome is awaited.
+func (s *CampaignFlowImpl) asyncCampaignTestSendDispatch(
+	baseCtx context.Context,
+	platform string,
+	recipient string,
+	send func(context.Context) error,
+) (bool, error) {
+	s.runAsyncCampaignTestSend(baseCtx, platform, recipient, send)
+	return true, nil
+}
+
+// syncCampaignTestSendDispatch waits for provider code so the gated preview can
+// record an accepted, failed or uncertain delivery. baseCtx is detached from
+// the request, but the provider call still has a hard timeout; a lost response
+// therefore leaves a claimed attempt that is recorded as uncertain instead of
+// being sent again.
+func (s *CampaignFlowImpl) syncCampaignTestSendDispatch(
+	baseCtx context.Context,
+	_ string,
+	_ string,
+	send func(context.Context) error,
+) (bool, error) {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	sendCtx, cancel := context.WithTimeout(baseCtx, asyncCampaignTestSendTimeout)
+	defer cancel()
+	return true, send(sendCtx)
 }
 
 func (s *CampaignFlowImpl) runAsyncCampaignTestSend(

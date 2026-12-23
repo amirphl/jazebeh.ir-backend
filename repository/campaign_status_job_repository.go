@@ -53,8 +53,8 @@ func (r *CampaignStatusJobRepositoryImpl) ListDue(
 
 // ListDueInterleavedByCampaign returns due jobs in round-robin campaign order:
 // each processed campaign's earliest job is returned before a second job from
-// any campaign. It is intentionally separate from ListDue because only the SMS
-// scheduler currently processes processed-campaign groups concurrently.
+// any campaign. Platform workers use this order to distribute campaign groups
+// across their bounded status-processing pools.
 func (r *CampaignStatusJobRepositoryImpl) ListDueInterleavedByCampaign(
 	ctx context.Context,
 	platform string,
@@ -96,6 +96,16 @@ func (r *CampaignStatusJobRepositoryImpl) Update(ctx context.Context, job *model
 // financially meaningful only after this point; before then it may simply be
 // an incomplete provider snapshot.
 func (r *CampaignStatusJobRepositoryImpl) DeliveryStatusFinal(ctx context.Context, processedCampaignID uint) (bool, error) {
+	return r.deliveryStatusFinalExcept(ctx, processedCampaignID, 0)
+}
+
+// DeliveryStatusFinalExceptJob treats the supplied pending job as complete for
+// publication, while still requiring all other jobs to have succeeded.
+func (r *CampaignStatusJobRepositoryImpl) DeliveryStatusFinalExceptJob(ctx context.Context, processedCampaignID, jobID uint) (bool, error) {
+	return r.deliveryStatusFinalExcept(ctx, processedCampaignID, jobID)
+}
+
+func (r *CampaignStatusJobRepositoryImpl) deliveryStatusFinalExcept(ctx context.Context, processedCampaignID, jobID uint) (bool, error) {
 	if processedCampaignID == 0 {
 		return false, nil
 	}
@@ -106,8 +116,8 @@ func (r *CampaignStatusJobRepositoryImpl) DeliveryStatusFinal(ctx context.Contex
 	}
 	err := r.getDB(ctx).Table("campaign_status_jobs").
 		Select(`COUNT(*) AS total,
-			COALESCE(SUM(CASE WHEN executed_at IS NULL THEN 1 ELSE 0 END), 0) AS incomplete,
-			COALESCE(SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END), 0) AS failed`).
+			COALESCE(SUM(CASE WHEN id <> ? AND executed_at IS NULL THEN 1 ELSE 0 END), 0) AS incomplete,
+			COALESCE(SUM(CASE WHEN id <> ? AND error IS NOT NULL THEN 1 ELSE 0 END), 0) AS failed`, jobID, jobID).
 		Where("processed_campaign_id = ?", processedCampaignID).
 		Scan(&summary).Error
 	if err != nil {

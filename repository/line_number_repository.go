@@ -5,10 +5,22 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/amirphl/Yamata-no-Orochi/internal/querylog"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"gorm.io/gorm"
+)
+
+var (
+	// ErrLineNumberUnavailable indicates the requested line number does not
+	// exist or is inactive.
+	ErrLineNumberUnavailable = errors.New("line number is unavailable")
+	// ErrLineNumberNotAssigned indicates an active line number is not assigned
+	// to the requesting customer.
+	ErrLineNumberNotAssigned = errors.New("line number is not assigned to customer")
 )
 
 // LineNumberRepositoryImpl implements LineNumberRepository interface
@@ -28,7 +40,9 @@ func (r *LineNumberRepositoryImpl) ByID(ctx context.Context, id uint) (*models.L
 	db := r.getDB(ctx)
 
 	var line models.LineNumber
+	start := time.Now()
 	err := db.Last(&line, id).Error
+	querylog.LogQuery("LineNumber.ByID", time.Since(start), err, "", "")
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -68,6 +82,58 @@ func (r *LineNumberRepositoryImpl) ByValue(ctx context.Context, value string) (*
 		return nil, nil
 	}
 	return items[0], nil
+}
+
+// ListActiveByCustomerID retrieves active line numbers assigned to a customer.
+func (r *LineNumberRepositoryImpl) ListActiveByCustomerID(ctx context.Context, customerID uint) ([]*models.LineNumber, error) {
+	db := r.getDB(ctx)
+
+	var lines []*models.LineNumber
+	start := time.Now()
+	err := db.Model(&models.LineNumber{}).
+		Select("line_numbers.*").
+		Joins("JOIN customer_line_numbers ON customer_line_numbers.line_number_id = line_numbers.id").
+		Where("customer_line_numbers.customer_id = ? AND line_numbers.is_active = ?", customerID, true).
+		Order("line_numbers.id DESC").
+		Find(&lines).Error
+	querylog.LogQuery("LineNumber.ListActiveByCustomerID", time.Since(start), err, "", "")
+	if err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// ByValueForCustomer retrieves an active line number by value only when it is
+// assigned to the customer. Missing or inactive lines return
+// ErrLineNumberUnavailable; active but unassigned lines return
+// ErrLineNumberNotAssigned.
+func (r *LineNumberRepositoryImpl) ByValueForCustomer(ctx context.Context, customerID uint, value string) (*models.LineNumber, error) {
+	normalized := strings.TrimSpace(value)
+	if normalized == "" {
+		return nil, ErrLineNumberUnavailable
+	}
+	line, err := r.ByValue(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if line == nil || !utils.IsTrue(line.IsActive) {
+		return nil, ErrLineNumberUnavailable
+	}
+
+	db := r.getDB(ctx)
+	var count int64
+	start := time.Now()
+	err = db.Table("customer_line_numbers").
+		Where("customer_id = ? AND line_number_id = ?", customerID, line.ID).
+		Count(&count).Error
+	querylog.LogQuery("LineNumber.ByValueForCustomer", time.Since(start), err, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		return nil, ErrLineNumberNotAssigned
+	}
+	return line, nil
 }
 
 // applyFilter applies filter criteria to a GORM query
@@ -127,7 +193,10 @@ func (r *LineNumberRepositoryImpl) ByFilter(
 	}
 
 	var lines []*models.LineNumber
-	if err := query.Find(&lines).Error; err != nil {
+	start := time.Now()
+	err := query.Find(&lines).Error
+	querylog.LogQuery("LineNumber.ByFilter", time.Since(start), err, "", "")
+	if err != nil {
 		return nil, err
 	}
 	return lines, nil
@@ -140,7 +209,10 @@ func (r *LineNumberRepositoryImpl) Count(ctx context.Context, filter models.Line
 	query = r.applyFilter(query, filter)
 
 	var count int64
-	if err := query.Count(&count).Error; err != nil {
+	start := time.Now()
+	err := query.Count(&count).Error
+	querylog.LogQuery("LineNumber.Count", time.Since(start), err, "", "")
+	if err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -156,7 +228,11 @@ func (r *LineNumberRepositoryImpl) Exists(ctx context.Context, filter models.Lin
 }
 
 // Update updates mutable fields for a line number by ID
-func (r *LineNumberRepositoryImpl) Update(ctx context.Context, line *models.LineNumber) error {
+func (r *LineNumberRepositoryImpl) Update(ctx context.Context, line *models.LineNumber) (err error) {
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("LineNumber.Update", time.Since(start), err, "", "")
+	}()
 	if line == nil {
 		return errors.New("line number payload is nil")
 	}
@@ -173,7 +249,7 @@ func (r *LineNumberRepositoryImpl) Update(ctx context.Context, line *models.Line
 			if err != nil {
 				db.Rollback()
 			} else {
-				db.Commit()
+				err = db.Commit().Error
 			}
 		}()
 	}
@@ -189,6 +265,12 @@ func (r *LineNumberRepositoryImpl) Update(ctx context.Context, line *models.Line
 	}
 	if line.Provider != "" {
 		updates["provider"] = line.Provider
+	}
+	if line.UsageType != "" {
+		updates["usage_type"] = line.UsageType
+	}
+	if line.SmartTargetingColorSelection != "" {
+		updates["smart_targeting_color_selection"] = line.SmartTargetingColorSelection
 	}
 	if line.PriceFactor != 0 {
 		updates["price_factor"] = line.PriceFactor
@@ -214,7 +296,11 @@ func (r *LineNumberRepositoryImpl) Update(ctx context.Context, line *models.Line
 }
 
 // UpdateBatch updates multiple line numbers in a single transaction
-func (r *LineNumberRepositoryImpl) UpdateBatch(ctx context.Context, lines []*models.LineNumber) error {
+func (r *LineNumberRepositoryImpl) UpdateBatch(ctx context.Context, lines []*models.LineNumber) (err error) {
+	start := time.Now()
+	defer func() {
+		querylog.LogQuery("LineNumber.UpdateBatch", time.Since(start), err, "", "")
+	}()
 	if len(lines) == 0 {
 		return nil
 	}
@@ -227,7 +313,7 @@ func (r *LineNumberRepositoryImpl) UpdateBatch(ctx context.Context, lines []*mod
 			if err != nil {
 				db.Rollback()
 			} else {
-				db.Commit()
+				err = db.Commit().Error
 			}
 		}()
 	}
@@ -247,6 +333,12 @@ func (r *LineNumberRepositoryImpl) UpdateBatch(ctx context.Context, lines []*mod
 		if line.Provider != "" {
 			updates["provider"] = line.Provider
 		}
+		if line.UsageType != "" {
+			updates["usage_type"] = line.UsageType
+		}
+		if line.SmartTargetingColorSelection != "" {
+			updates["smart_targeting_color_selection"] = line.SmartTargetingColorSelection
+		}
 		if line.PriceFactor != 0 {
 			updates["price_factor"] = line.PriceFactor
 		}
@@ -256,10 +348,14 @@ func (r *LineNumberRepositoryImpl) UpdateBatch(ctx context.Context, lines []*mod
 		if line.IsActive != nil {
 			updates["is_active"] = *line.IsActive
 		}
-		if err := db.Model(&models.LineNumber{}).
+		result := db.Model(&models.LineNumber{}).
 			Where("id = ?", line.ID).
-			Updates(updates).Error; err != nil {
-			return err
+			Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errors.New("line number not found with ID: " + strconv.Itoa(int(line.ID)))
 		}
 	}
 	return nil

@@ -3,6 +3,64 @@
 
 \set ON_ERROR_STOP on
 
+\echo 'Running 0190_restore_sms_server_id_limit_down.sql...'
+\i migrations/0190_restore_sms_server_id_limit_down.sql
+
+\echo 'Running 0189_add_persiafava_sms_provider_down.sql...'
+\i migrations/0189_add_persiafava_sms_provider_down.sql
+
+\echo 'Running 0188_external_short_link_click_dead_letters_down.sql...'
+\i migrations/0188_external_short_link_click_dead_letters_down.sql
+
+\echo 'Running 0188_create_customer_line_numbers_down.sql...'
+\i migrations/0188_create_customer_line_numbers_down.sql
+
+
+\echo 'Running 0187_raise_transaction_invoice_number_floor_down.sql...'
+\i migrations/0187_raise_transaction_invoice_number_floor_down.sql
+
+\echo 'Running 0186_add_campaign_review_auto_approval_audit_down.sql...'
+\i migrations/0186_add_campaign_review_auto_approval_audit_down.sql
+
+\echo 'Running 0185_extend_campaign_review_audit_down.sql...'
+\i migrations/0185_extend_campaign_review_audit_down.sql
+
+\echo 'Running 0184_create_campaign_reviews_down.sql...'
+\i migrations/0184_create_campaign_reviews_down.sql
+
+\echo 'Running 0183_create_campaign_monitoring_down.sql...'
+\i migrations/0183_create_campaign_monitoring_down.sql
+
+\echo 'Running 0182_create_blocked_audiences_down.sql...'
+\i migrations/0182_create_blocked_audiences_down.sql
+
+\echo 'Running 0181_create_transaction_invoice_pdfs_down.sql...'
+\i migrations/0181_create_transaction_invoice_pdfs_down.sql
+
+\echo 'Running 0180_add_invoice_item_total_down.sql...'
+\i migrations/0180_add_invoice_item_total_down.sql
+
+\echo 'Running 0179_add_admin_detach_invoice_audit_action_down.sql...'
+\i migrations/0179_add_admin_detach_invoice_audit_action_down.sql
+
+\echo 'Running 0178_create_transaction_invoices_down.sql...'
+\i migrations/0178_create_transaction_invoices_down.sql
+
+\echo 'Running 0177_add_note_to_deposit_receipts_down.sql...'
+\i migrations/0177_add_note_to_deposit_receipts_down.sql
+
+\echo 'Running 0175_optimize_campaign_listing_down.sql...'
+\i migrations/0175_optimize_campaign_listing_down.sql
+
+\echo 'Running 0173_create_campaign_click_rate_materialization_down.sql...'
+\i migrations/0173_create_campaign_click_rate_materialization_down.sql
+
+\echo 'Running 0172_add_line_usage_type_down.sql...'
+\i migrations/0172_add_line_usage_type_down.sql
+
+\echo 'Running 0171_add_line_smart_targeting_color_down.sql...'
+\i migrations/0171_add_line_smart_targeting_color_down.sql
+
 \echo 'Running 0170_add_bundle_action_file_staging_status_down.sql...'
 \i migrations/0170_add_bundle_action_file_staging_status_down.sql
 
