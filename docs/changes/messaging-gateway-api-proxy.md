@@ -20,6 +20,15 @@ Do not expose sensitive endpoints merely to test connectivity.
 
 ## Trusted proxy address and network prerequisite
 
+The HTTPS server for `api.jazebeh.ir` forwards the console's configured
+`ADMIN_PREFIX` with a trailing slash and its subpaths to `console:8090`.
+The bare prefix returns 404. Ensure the console uses the prefix in the
+site template and is reachable as `console` on the trusted Docker network.
+Nginx limits console traffic to 10 requests per second per client IP with
+a burst of 30 and returns 429 for excess requests. If a proxy terminates
+client connections ahead of Nginx, configure trusted real IPs so
+`$remote_addr` identifies the client.
+
 Nginx requests `172.19.0.3` on the gateway network, matching the gateway's
 `TRUSTED_PROXY_CIDRS=172.19.0.3/32`. The deployment checks the network before
 stopping application writers, and the production check verifies the assigned
