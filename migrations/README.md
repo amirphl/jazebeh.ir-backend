@@ -23,9 +23,15 @@ Orochi. The current schema head is:
 0195_unique_completed_campaign_budget_freeze.sql
 0196_retire_cached_transaction_invoice_pdfs.sql
 0197_mark_applied_transaction_invoice_floor.sql
+0198_create_campaign_tag_action_metrics.sql
+0199_backfill_campaign_tag_action_metrics.sql
+0200_index_campaign_title.sql
+0201_store_campaign_schedule.sql
+0202_index_bundle_customer_listing.sql
+0203_index_transaction_campaign_id.sql
 ```
 
-There are 200 numbered up files and 196 numbered down files. Both aggregate
+There are 206 numbered up files and 202 numbered down files. Both aggregate
 manifests currently include every matching file exactly once.
 
 ## Naming and ordering
@@ -47,15 +53,15 @@ number—is the migration identity:
 - `0188_create_customer_line_numbers`
 - `0188_external_short_link_click_dead_letters`
 
-New changes should use the next unused ordinal (`0198` after the current head),
+New changes should use the next unused ordinal (`0204` after the current head),
 include a down file whenever rollback is safe, and update both aggregate
 manifests. Do not edit a migration that may already have been deployed; add a
 corrective migration so every environment retains the same append-only history.
 
 ## Aggregate manifests
 
-[`run_all_up.sql`](run_all_up.sql) includes all 200 up files.
-[`run_all_down.sql`](run_all_down.sql) includes all 196 available down files
+[`run_all_up.sql`](run_all_up.sql) includes all 206 up files.
+[`run_all_down.sql`](run_all_down.sql) includes all 202 available down files
 once. Its order is the reverse filename order except for the existing
 `0034`/`0035` swap; treat the checked-in manifest order as canonical and review
 dependencies before changing it.
@@ -161,6 +167,38 @@ columns, constraints, indexes, and data representations while retaining the
 same table.
 
 ## Recent rollout notes
+
+### 0203 numeric campaign transaction lookup
+
+Run outside a transaction before deploying the repository changes. The SQL
+function accepts malformed metadata as a NULL index key. See [change note](../docs/changes/0220-campaign-transaction-index.md).
+
+### 0202 customer bundle list index
+
+Run outside a transaction. See [change note](../docs/changes/0219-bundle-customer-list-index.md).
+
+### 0201 stored campaign schedule
+
+Run the complete file before upgrading readers. Allow for backfill writes
+and use the application time zone for offset-free legacy timestamps.
+Roll readers back before dropping the column. See [schedule migration](../docs/changes/0212-stored-campaign-schedule.md).
+
+### 0200 campaign title search
+
+Run outside a transaction after migration 0048. Check index validity after
+any interrupted concurrent build. See [rollout and verification](../docs/changes/0211-campaign-title-search.md).
+
+### `0198`: campaign-tag action metrics
+
+Creates `campaign_tag_action_metrics`, keyed by bundle, campaign and tag, with a
+stored generated `campaign_atr`. It is populated by the existing action-file
+refresh transaction and is read by the campaign tag performance report. Apply
+this migration before deploying the updated action-file worker: the refresh now
+deletes and reinserts this table inside the same bundle-locked transaction, so
+a missing table would fail the refresh. No index is added to any existing
+table, and no historical aggregation runs during the migration. Historical
+values are populated by migration 0199. The down migration drops only the
+new table.
 
 ### `0183`: campaign delivery and click-integrity monitoring
 

@@ -46,7 +46,7 @@ func SetLogger(logger *QueryLogger) {
 func LogQuery(operation string, duration time.Duration, err error, requestID string, queryText string) {
 	globalMu.RLock()
 	logger := queryLogger
-	globalMu.RUnlock()
+	defer globalMu.RUnlock()
 	if logger == nil {
 		return
 	}
@@ -145,6 +145,8 @@ type QueryLogger struct {
 //	  log.Fatalf("Failed to create query logger: %v", err)
 //	}
 //	defer logger.Close()
+//
+// This only kept for backwards compatibility
 func NewQueryLogger(filePath string) (*QueryLogger, error) {
 	// Open (or create) the log file in append mode.
 	// os.O_CREATE: Create the file if it doesn't exist

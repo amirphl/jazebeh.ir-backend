@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/amirphl/Yamata-no-Orochi/internal/querylog"
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"gorm.io/gorm"
@@ -125,6 +126,7 @@ func (r *BundleActionRepositoryImpl) ClaimPending(ctx context.Context, limit int
 	// this timestamp to verify that it still owns the persisted lease.
 	at = at.Truncate(time.Microsecond)
 	var out []*models.BundleActionFile
+	start := time.Now()
 	err := r.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []*models.BundleActionFile
 		// Only one file per Bundle may be claimed at a time. Completion locks the
@@ -159,6 +161,7 @@ FOR UPDATE OF f SKIP LOCKED`, []models.BundleActionFileStatus{models.BundleActio
 		}
 		return nil
 	})
+	querylog.LogQuery("BundleAction.ClaimPending", time.Since(start), err, "", "")
 	return out, err
 }
 
@@ -219,7 +222,9 @@ func (r *BundleActionRepositoryImpl) StoreUIDsAndResult(
 	uids []string,
 	total, duplicates, invalid int64,
 	at time.Time,
-) error {
+) (err error) {
+	start := time.Now()
+	defer func() { querylog.LogQuery("BundleAction.StoreUIDsAndResult", time.Since(start), err, "", "") }()
 	return r.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var file models.BundleActionFile
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -347,7 +352,9 @@ SET total_row_count=?,
     eligible_action_uid_count=(SELECT COUNT(*) FROM bundle_action_file_uids WHERE bundle_action_file_id=f.id AND validation_status='eligible'),
     updated_at=?
 WHERE f.id=? AND f.status='processing' AND f.started_at=?`
+		queryStart := time.Now()
 		result := tx.Exec(updateResult, total, len(uids), duplicates, invalid, at, fileID, leaseStartedAt)
+		querylog.LogQuery("BundleAction.UpdateUploadCounts", time.Since(queryStart), result.Error, "", updateResult)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -377,7 +384,9 @@ func (r *BundleActionRepositoryImpl) Fail(ctx context.Context, id int64, leaseSt
 	return nil
 }
 
-func (r *BundleActionRepositoryImpl) Complete(ctx context.Context, id int64, leaseStartedAt, at time.Time) error {
+func (r *BundleActionRepositoryImpl) Complete(ctx context.Context, id int64, leaseStartedAt, at time.Time) (err error) {
+	start := time.Now()
+	defer func() { querylog.LogQuery("BundleAction.Complete", time.Since(start), err, "", "") }()
 	return r.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var file models.BundleActionFile
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -447,8 +456,11 @@ WITH active_actions AS (
 ), marked AS (SELECT e.*, EXISTS(SELECT 1 FROM active_actions ac WHERE ac.uid=e.uid) action FROM eligible e)`
 
 func refreshBundleActionMetrics(tx *gorm.DB, bundleID uint, at time.Time) error {
-	var active int64
-	if err := tx.Model(&models.BundleActionFile{}).Where("bundle_id=? AND status=?", bundleID, models.BundleActionFileProcessed).Count(&active).Error; err != nil {
+	start := time.Now()
+	active, err := queryExists(tx.Model(&models.BundleActionFile{}).
+		Where("bundle_id=? AND status=?", bundleID, models.BundleActionFileProcessed))
+	querylog.LogQuery("BundleAction.HasProcessedFiles", time.Since(start), err, "", "")
+	if err != nil {
 		return err
 	}
 	if err := tx.Where("bundle_id=?", bundleID).Delete(&models.BundleActionCampaignMetric{}).Error; err != nil {
@@ -457,32 +469,65 @@ func refreshBundleActionMetrics(tx *gorm.DB, bundleID uint, at time.Time) error 
 	if err := tx.Where("bundle_id=?", bundleID).Delete(&models.BundleActionTagMetric{}).Error; err != nil {
 		return err
 	}
-	if active == 0 {
+	// Campaign-tag metrics are published by the same refresh, so they must be
+	// cleared before the no-active-files branch. Otherwise deleting or replacing
+	// the last processed file would leave stale campaign-tag rows behind.
+	if err := deleteCampaignTagActionMetrics(tx, bundleID); err != nil {
+		return err
+	}
+	if !active {
 		return tx.Exec(
 			`INSERT INTO bundle_action_summaries(bundle_id,has_active_action_files,action_count,eligible_delivered_count,updated_at) VALUES (?,false,0,0,?) ON CONFLICT(bundle_id) DO UPDATE SET has_active_action_files=false,action_count=0,eligible_delivered_count=0,updated_at=EXCLUDED.updated_at`,
 			bundleID,
 			at,
 		).Error
 	}
-	// Materialize the high-volume delivery join once. Previously each metric
-	// insert reran bundleActionEligibleAudienceSQL, including four correlated delivery
-	// probes per audience. This temp table is local to this transaction and is
-	// dropped automatically on commit/rollback.
-	if err := tx.Exec(`CREATE TEMP TABLE bundle_action_eligible ON COMMIT DROP AS `+bundleActionEligibleAudienceSQL+`
-SELECT campaign_id, tag_id, phase, action FROM marked`, bundleID, bundleID).Error; err != nil {
-		return fmt.Errorf("materialize eligible action audience: %w", err)
+	// Group eligible recipients once, before publishing any of the four reports.
+	// The temporary table contains one row per campaign, tag and phase.
+	if err := tx.Exec(`CREATE TEMP TABLE bundle_action_eligible_counts ON COMMIT DROP AS `+bundleActionEligibleAudienceSQL+`
+SELECT campaign_id, tag_id, phase, COUNT(*) FILTER (WHERE action) AS action_count,
+       COUNT(*) AS eligible_delivered_count
+FROM marked GROUP BY campaign_id, tag_id, phase`, bundleID, bundleID).Error; err != nil {
+		return fmt.Errorf("aggregate eligible action audience: %w", err)
 	}
-	if err := tx.Exec(`INSERT INTO bundle_action_campaign_metrics(bundle_id,campaign_id,action_count,eligible_delivered_count,updated_at) SELECT ?,campaign_id,COUNT(*) FILTER (WHERE action),COUNT(*),? FROM bundle_action_eligible GROUP BY campaign_id`, bundleID, at).Error; err != nil {
+	if err := tx.Exec(`INSERT INTO bundle_action_campaign_metrics(bundle_id,campaign_id,action_count,eligible_delivered_count,updated_at) SELECT ?,campaign_id,SUM(action_count),SUM(eligible_delivered_count),? FROM bundle_action_eligible_counts GROUP BY campaign_id`, bundleID, at).Error; err != nil {
 		return fmt.Errorf("refresh campaign atr: %w", err)
 	}
-	if err := tx.Exec(`INSERT INTO bundle_action_tag_metrics(bundle_id,tag_id,test_action_count,test_eligible_delivered_count,overall_action_count,overall_eligible_delivered_count,updated_at) SELECT ?,tag_id,COUNT(*) FILTER(WHERE phase='test' AND action),COUNT(*) FILTER(WHERE phase='test'),COUNT(*) FILTER(WHERE action),COUNT(*),? FROM bundle_action_eligible GROUP BY tag_id`, bundleID, at).Error; err != nil {
+	if err := tx.Exec(`INSERT INTO bundle_action_tag_metrics(bundle_id,tag_id,test_action_count,test_eligible_delivered_count,overall_action_count,overall_eligible_delivered_count,updated_at) SELECT ?,tag_id,COALESCE(SUM(action_count) FILTER(WHERE phase='test'),0),COALESCE(SUM(eligible_delivered_count) FILTER(WHERE phase='test'),0),SUM(action_count),SUM(eligible_delivered_count),? FROM bundle_action_eligible_counts GROUP BY tag_id`, bundleID, at).Error; err != nil {
 		return fmt.Errorf("refresh tag atr: %w", err)
 	}
+	if err := insertCampaignTagActionMetrics(tx, bundleID, at); err != nil {
+		return err
+	}
 	return tx.Exec(
-		`INSERT INTO bundle_action_summaries(bundle_id,has_active_action_files,action_count,eligible_delivered_count,updated_at) SELECT ?,true,COUNT(*) FILTER(WHERE action),COUNT(*),? FROM bundle_action_eligible ON CONFLICT(bundle_id) DO UPDATE SET has_active_action_files=true,action_count=EXCLUDED.action_count,eligible_delivered_count=EXCLUDED.eligible_delivered_count,updated_at=EXCLUDED.updated_at`,
+		`INSERT INTO bundle_action_summaries(bundle_id,has_active_action_files,action_count,eligible_delivered_count,updated_at) SELECT ?,true,COALESCE(SUM(action_count),0),COALESCE(SUM(eligible_delivered_count),0),? FROM bundle_action_eligible_counts ON CONFLICT(bundle_id) DO UPDATE SET has_active_action_files=true,action_count=EXCLUDED.action_count,eligible_delivered_count=EXCLUDED.eligible_delivered_count,updated_at=EXCLUDED.updated_at`,
 		bundleID,
 		at,
 	).Error
+}
+
+// deleteCampaignTagActionMetrics removes every campaign-tag row of one bundle.
+// The refresh rebuilds the complete bundle snapshot, so a partial delete would
+// publish a mixture of two refreshes.
+func deleteCampaignTagActionMetrics(tx *gorm.DB, bundleID uint) error {
+	if err := tx.Where("bundle_id=?", bundleID).Delete(&models.CampaignTagActionMetric{}).Error; err != nil {
+		return fmt.Errorf("clear campaign tag atr: %w", err)
+	}
+	return nil
+}
+
+// insertCampaignTagActionMetrics rolls up the grouped eligible counts for
+// smart-targeting campaigns. campaign_atr is a
+// stored generated column and is never written here.
+func insertCampaignTagActionMetrics(tx *gorm.DB, bundleID uint, at time.Time) error {
+	if err := tx.Exec(
+		`INSERT INTO campaign_tag_action_metrics(bundle_id,campaign_id,tag_id,action_count,eligible_delivered_count,updated_at) SELECT ?,eligible.campaign_id,eligible.tag_id,SUM(eligible.action_count),SUM(eligible.eligible_delivered_count),? FROM bundle_action_eligible_counts eligible JOIN campaigns c ON c.id=eligible.campaign_id WHERE LOWER(BTRIM(COALESCE(c.spec->>'audience_targeting_method', ''))) = 'smart_targeting' GROUP BY eligible.campaign_id,eligible.tag_id`,
+		bundleID,
+		at,
+	).Error; err != nil {
+		return fmt.Errorf("refresh campaign tag atr: %w", err)
+	}
+	return nil
 }
 
 // SummariesByBundleIDs reads the stored action summaries for a page of bundles.
@@ -491,7 +536,9 @@ func (r *BundleActionRepositoryImpl) SummariesByBundleIDs(ctx context.Context, b
 		return nil, nil
 	}
 	var rows []*models.BundleActionSummary
+	start := time.Now()
 	err := r.getDB(ctx).Where("bundle_id IN ?", bundleIDs).Find(&rows).Error
+	querylog.LogQuery("BundleAction.SummariesByBundleIDs", time.Since(start), err, "", "")
 	return rows, err
 }
 
@@ -531,6 +578,7 @@ func (r *BundleActionRepositoryImpl) ActiveUIDSet(ctx context.Context, bundleID 
 		return out, nil
 	}
 	var found []string
+	start := time.Now()
 	err := r.getDB(ctx).
 		Table("bundle_action_file_uids u").
 		Select("DISTINCT u.uid").
@@ -538,6 +586,7 @@ func (r *BundleActionRepositoryImpl) ActiveUIDSet(ctx context.Context, bundleID 
 		Where("u.bundle_id=? AND f.status=? AND u.uid IN ?", bundleID, models.BundleActionFileProcessed, uids).
 		Scan(&found).
 		Error
+	querylog.LogQuery("BundleAction.ActiveUIDSet", time.Since(start), err, "", "")
 	for _, uid := range found {
 		out[uid] = true
 	}

@@ -124,3 +124,28 @@ https://docs.oxapay.com/webhook
   that permits Chromium's sandbox without granting broad `SYS_ADMIN` access
   to the API container. Verify Persian PDF output and the full download flow
   under the selected deployment settings.
+
+### Campaign-tag ATR optimization
+
+- [x] Group eligible recipients once by campaign, tag and phase, then sum
+  action and eligible delivery counts for the campaign, tag, campaign-tag
+  and bundle reports. Preserve zero counts and null rates for empty
+  populations and tags with no test deliveries.
+- [x] Compare old and new results in both directions with `EXCEPT ALL` on
+  development data, integration fixtures and synthetic data. Verify file
+  deletion and rollback. See [0210 ATR query optimization](docs/changes/0210-atr-query-optimization.md).
+- [ ] Measure bundle-row lock duration under concurrent action-file refreshes
+  on representative large bundles.
+
+## High priority
+
+- [ ] Fix standalone SMS acknowledgement transaction completion in `repository/sent_sms_repository.go`. The deferred handler checks the transaction-opening error instead of the returned update error and discards commit errors. Verify rollback after client-side and database failures, commit-error propagation, and preservation of caller-owned transaction behavior. See [query audit](docs/changes/0215-query-performance-audit.md).
+
+- [ ] Optimize Smart Targeting audience capacity calculations at 20M+ profiles.
+  Measure tag selectivity, index coverage, anti-joins, repeated filtering and
+  percentile sorts while preserving the exact eligible population and counts.
+- [ ] Reduce shared bundle lock duration during capacity calculation. Investigate
+  optimistic calculation followed by locked revalidation of all eligibility and
+  allocation inputs, retrying on changes. Verify concurrent finalization,
+  reservations, cancellation, profile/tag edits and exclusions, and measure
+  same-bundle lock waits. See [0223 capacity lock investigation](docs/changes/0223-capacity-bundle-lock-investigation.md).

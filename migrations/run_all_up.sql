@@ -606,5 +606,23 @@
 \echo 'Running 0197_mark_applied_transaction_invoice_floor.sql...'
 \i migrations/0197_mark_applied_transaction_invoice_floor.sql
 
+\echo 'Running 0198_create_campaign_tag_action_metrics.sql...'
+\i migrations/0198_create_campaign_tag_action_metrics.sql
+
+\echo 'Running 0199_backfill_campaign_tag_action_metrics.sql...'
+\i migrations/0199_backfill_campaign_tag_action_metrics.sql
+
+\echo 'Running 0200_index_campaign_title.sql...'
+\i migrations/0200_index_campaign_title.sql
+
+\echo 'Running 0201_store_campaign_schedule.sql...'
+\i migrations/0201_store_campaign_schedule.sql
+
+\echo 'Running 0202_index_bundle_customer_listing.sql...'
+\i migrations/0202_index_bundle_customer_listing.sql
+
+\echo 'Running 0203_index_transaction_campaign_id.sql...'
+\i migrations/0203_index_transaction_campaign_id.sql
+
 \echo 'All migrations completed successfully!'
 \echo 'Database schema is now ready for the Yamata no Orochi wallet, and payment system with comprehensive audit logging and tax collection.'

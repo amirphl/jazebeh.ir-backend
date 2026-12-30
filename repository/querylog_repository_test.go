@@ -193,3 +193,80 @@ func TestTagTestPerformanceRepositoryLogsFailedQuery(t *testing.T) {
 		return err
 	})
 }
+
+func TestQueryAuditFailureLogging(t *testing.T) {
+	db := newFailingQueryLogDB(t)
+	ctx := context.Background()
+	receipts := NewDepositReceiptRepository(db)
+	monitor := NewCampaignMonitorRepository(db)
+	actions := NewBundleActionRepository(db)
+	clicks := NewShortLinkClickRepository(db)
+	refunds := NewCampaignRefundReconciliationRepository(db)
+	now := time.Now()
+	for name, invoke := range map[string]func() error{
+		"ShortLinkClick.DistinctShortLinkUIDsByCampaignID":  func() error { _, err := clicks.DistinctShortLinkUIDsByCampaignID(ctx, 1); return err },
+		"ShortLinkClick.DistinctShortLinkUIDsByCampaignIDs": func() error { _, err := clicks.DistinctShortLinkUIDsByCampaignIDs(ctx, []uint{1}); return err },
+		"CampaignRefundReconciliation.ClaimPending":         func() error { _, err := refunds.ClaimPending(ctx, 1, now, now, now, now); return err },
+		"CampaignExecution.RecoverStaleCampaignRuns":        func() error { _, err := RecoverStaleCampaignRuns(ctx, db, now); return err },
+		"CampaignMonitor.ListNewCandidates":                 func() error { _, err := monitor.ListNewCandidates(ctx, "test", now, now, now); return err },
+		"CampaignMonitor.ClickDiscrepancies":                func() error { _, err := monitor.ClickDiscrepancies(ctx, 1); return err },
+		"DepositReceipt.List":                               func() error { _, err := receipts.List(ctx, models.DepositReceiptFilter{}, 10, 0, ""); return err },
+		"DepositReceipt.Count":                              func() error { _, err := receipts.Count(ctx, models.DepositReceiptFilter{}); return err },
+		"BundleAction.SummariesByBundleIDs":                 func() error { _, err := actions.SummariesByBundleIDs(ctx, []uint{1}); return err },
+		"BundleAction.ActiveUIDSet":                         func() error { _, err := actions.ActiveUIDSet(ctx, 1, []string{"test"}); return err },
+	} {
+		t.Run(name, func(t *testing.T) { assertFailedQueryLogged(t, name, invoke) })
+	}
+}
+
+func TestSMSProviderUpdateQueriesLogFailures(t *testing.T) {
+	db := newFailingQueryLogDB(t).Session(&gorm.Session{SkipDefaultTransaction: true})
+	repo := NewSentSMSRepository(db)
+	ctx := context.WithValue(context.Background(), TxContextKey, db)
+	for _, tc := range []struct {
+		name    string
+		updates []SentSMSProviderUpdate
+	}{
+		{"SentSMS.UpdateProviderFieldsBatch", []SentSMSProviderUpdate{{TrackingID: "a"}}},
+		{"SentSMS.UpdateProviderFieldsInOrder", []SentSMSProviderUpdate{{TrackingID: "a"}, {TrackingID: "a"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertFailedQueryLogged(t, tc.name, func() error {
+				return repo.UpdateProviderFieldsByTrackingIDs(ctx, tc.updates)
+			})
+		})
+	}
+}
+
+func TestReservationMetadataQueriesLogFailures(t *testing.T) {
+	db := newFailingQueryLogDB(t)
+	repo := &TransactionRepositoryImpl{BaseRepository: NewBaseRepository[models.Transaction, models.TransactionFilter](db)}
+	assertFailedQueryLogged(t, "Transaction.LatestCampaignReservationMetadata", func() error {
+		_, err := repo.LatestCampaignReservationMetadata(context.Background(), []uint{1})
+		return err
+	})
+	assertFailedQueryLogged(t, "Transaction.LatestCampaignReservationMetadataInOrder", func() error {
+		_, err := repo.latestCampaignReservationMetadataInOrder(context.Background(), []uint{1})
+		return err
+	})
+}
+
+func TestOptimizedTagAndCapacityQueriesLogFailures(t *testing.T) {
+	db := newFailingQueryLogDB(t)
+	tags := &CampaignSelectedTagRepositoryImpl{db: db}
+	assertFailedQueryLogged(t, "CampaignSelectedTag.ListSelectedWithAvailability", func() error {
+		_, err := tags.ListSelectedWithAvailability(context.Background(), []uint{1})
+		return err
+	})
+	audience := NewSmartTargetingAudienceRepository(db)
+	assertFailedQueryLogged(t, "SmartTargetingAudience.ConfiguredScoreBounds", func() error {
+		_, err := audience.CalculateCapacity(context.Background(), SmartTargetingAudienceQuery{
+			BundleID: 1, Phase: SmartTargetingSelectionPhaseTest,
+			TagIDs: []int64{1}, ScoreClasses: []string{"A"},
+		})
+		return err
+	})
+	assertFailedQueryLogged(t, "BundleAction.HasProcessedFiles", func() error {
+		return refreshBundleActionMetrics(db, 1, time.Now())
+	})
+}

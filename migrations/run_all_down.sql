@@ -3,6 +3,24 @@
 
 \set ON_ERROR_STOP on
 
+\echo 'Running 0203_index_transaction_campaign_id_down.sql...'
+\i migrations/0203_index_transaction_campaign_id_down.sql
+
+\echo 'Running 0202_index_bundle_customer_listing_down.sql...'
+\i migrations/0202_index_bundle_customer_listing_down.sql
+
+\echo 'Running 0201_store_campaign_schedule_down.sql...'
+\i migrations/0201_store_campaign_schedule_down.sql
+
+\echo 'Running 0200_index_campaign_title_down.sql...'
+\i migrations/0200_index_campaign_title_down.sql
+
+\echo 'Running 0199_backfill_campaign_tag_action_metrics_down.sql...'
+\i migrations/0199_backfill_campaign_tag_action_metrics_down.sql
+
+\echo 'Running 0198_create_campaign_tag_action_metrics_down.sql...'
+\i migrations/0198_create_campaign_tag_action_metrics_down.sql
+
 \echo 'Running 0197_mark_applied_transaction_invoice_floor_down.sql...'
 \i migrations/0197_mark_applied_transaction_invoice_floor_down.sql
 

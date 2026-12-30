@@ -234,7 +234,12 @@ func main() {
 
 	log.Println("Starting Yamata no Orochi application...")
 
-	// Initialize application
+	// Register the query logger before schedulers start.
+	queryLogger, err = querylog.NewQueryLogger("data/queries.jsonl")
+	if err != nil {
+		log.Fatalf("Failed to create query logger: %v", err)
+	}
+	querylog.SetLogger(queryLogger)
 	app, err := initializeApplication(cfg)
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
@@ -242,6 +247,7 @@ func main() {
 	// Flush and close the asynchronous query logger on shutdown.
 	if queryLogger != nil {
 		defer func() {
+			querylog.SetLogger(nil)
 			if err := queryLogger.Close(); err != nil {
 				log.Printf("Error closing query logger: %v", err)
 			}
@@ -491,6 +497,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 	audienceProfileRepo := repository.NewAudienceProfileRepository(db)
 	tagRepo := repository.NewTagRepository(db)
 	campaignSelectedTagRepo := repository.NewCampaignSelectedTagRepository(db)
+	campaignTagPerformanceRepo := repository.NewCampaignTagPerformanceRepository(db)
 	capacityCalculationRepo := repository.NewCampaignTargetingCapacityRepository(db)
 	testSamplingCalculationRepo := repository.NewCampaignTargetingTestSamplingRepository(db)
 	executionCalculationRepo := repository.NewCampaignTargetingExecutionCalculationRepository(db)
@@ -704,6 +711,7 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		bundleRepo,
 		campaignSelectedTagRepo,
 		bundleTagEvaluationReadRepo,
+		campaignTagPerformanceRepo,
 		db,
 	)
 	smartTargetingCapacityFlow := businessflow.NewSmartTargetingCapacityFlow(
@@ -1401,13 +1409,6 @@ func initializeApplication(cfg *config.ProductionConfig) (*Application, error) {
 		)
 		stopFuncs = append(stopFuncs, refundScheduler.Start(context.Background()))
 	}
-
-	// Create logger that writes to queries.jsonl file
-	queryLogger, err = querylog.NewQueryLogger("data/queries.jsonl")
-	if err != nil {
-		log.Fatalf("Failed to create query logger: %v", err)
-	}
-	querylog.SetLogger(queryLogger)
 
 	// Create application struct from FiberRouter
 	fiberRouter := appRouter.(*router.FiberRouter)
