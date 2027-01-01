@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"testing"
@@ -157,7 +158,7 @@ WHERE campaign_id = 1900000003`, executionLease.Add(-time.Second), executionLeas
 	assertOverallTagPerformanceIntegration(t, db, 1900000001, 4, 4, 4, 2, 0.5)
 	assertOverallTagPerformanceNullCTR(t, db, 1900000003)
 	rows, _, err := NewCampaignSelectedTagRepository(db).ListAvailable(
-		context.Background(), 1900000001, 1900000003, "", nil, "overall_avg_ctr", "desc", 10, 0,
+		context.Background(), 1900000001, 1900000003, "", nil, nil, nil, nil, false, "overall_avg_ctr", "desc", 10, 0,
 	)
 	if err != nil {
 		t.Fatalf("read Execution tag table: %v", err)
@@ -323,18 +324,18 @@ func seedTagTestPerformanceIntegration(t *testing.T, db *gorm.DB) {
             (1900000003, NULL, 1900000001, '+989000000002', 'Mobile Safari', '1.1.1.2'),
 			(1900000004, 'bot-a2', 1900000001, '+989000000002', 'curl/8.5.0', '1.1.1.3'),
 			(1900000005, 'click-exec-a1', 1900000003, '+989000000006', 'Mobile Safari', '1.1.1.6')`,
-		`INSERT INTO campaign_tag_test_reports (
+		fmt.Sprintf(`INSERT INTO campaign_tag_test_reports (
             campaign_id, bundle_id, status, calculation_version, attempt_count,
             requested_at, started_at
         ) VALUES
         (
-			1900000001, 1900000001, 'preparing', 2, 1,
+			1900000001, 1900000001, 'preparing', %[1]d, 1,
             TIMESTAMPTZ '2026-08-17 07:59:00+00', TIMESTAMPTZ '2026-08-17 08:00:00+00'
         ),
         (
-			1900000002, 1900000001, 'not_prepared', 2, 0,
+			1900000002, 1900000001, 'not_prepared', %[1]d, 0,
             TIMESTAMPTZ '2026-08-17 07:59:00+00', NULL
-        )`,
+        )`, models.TagTestPerformanceCalculationVersion),
 		`INSERT INTO campaign_tag_test_performances (
 			campaign_id, bundle_id, tag_id, phase_type, tag_display_title_snapshot,
             selected_count, sent_count, delivered_count, click_count,
@@ -473,6 +474,10 @@ func assertTagTestPerformanceMaterializedAPIRead(t *testing.T, db *gorm.DB) {
 		1900000001,
 		"",
 		nil,
+		nil,
+		nil,
+		nil,
+		false,
 		"test_phase_avg_ctr",
 		"desc",
 		10,

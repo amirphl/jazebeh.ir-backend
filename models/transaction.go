@@ -80,6 +80,16 @@ type Transaction struct {
 	UpdatedAt time.Time      `gorm:"not null;default:CURRENT_TIMESTAMP" json:"updated_at"`
 	DeletedAt gorm.DeletedAt `gorm:"index"                              json:"deleted_at,omitempty"`
 
+	// Persist the receipt identity on the depositor credit when it is created.
+	ReceiptMethod    bool  `gorm:"not null;default:false" json:"-"`
+	DepositReceiptID *uint `gorm:"column:deposit_receipt_id" json:"-"`
+	// Display fields are read from the authoritative receipt.
+	ReceiptNote string  `gorm:"->;column:receipt_note;-:migration" json:"-"`
+	ReceiptUUID *string `gorm:"->;column:receipt_uuid;-:migration" json:"-"`
+
+	// TransactionInvoiceID is populated by admin and customer history projections.
+	TransactionInvoiceID *uint `gorm:"->;column:transaction_invoice_id;-:migration" json:"-"`
+
 	// Relationships
 	Wallet   Wallet   `gorm:"foreignKey:WalletID;constraint:OnDelete:CASCADE"   json:"wallet,omitempty"`
 	Customer Customer `gorm:"foreignKey:CustomerID;constraint:OnDelete:CASCADE" json:"customer,omitempty"`
@@ -131,9 +141,29 @@ type TransactionFilter struct {
 	CreatedBefore     *time.Time         `json:"created_before,omitempty"`
 
 	// source and operation filter
-	Source    *string `json:"source,omitempty"`
-	Operation *string `json:"operation,omitempty"`
+	Sources   []string `json:"-"`
+	Source    *string  `json:"source,omitempty"`
+	Operation *string  `json:"operation,omitempty"`
 
 	// campaign filter
-	CampaignID *uint `json:"campaign_id,omitempty"`
+	CampaignID  *uint  `json:"campaign_id,omitempty"`
+	CampaignIDs []uint `json:"campaign_ids,omitempty"`
+}
+
+const (
+	CampaignApprovalAdminSource    = "admin_campaign_approve"
+	CampaignApprovalReviewSource   = "campaign_review_auto_approve"
+	CampaignApprovalDebitOperation = "approve_campaign_budget_consume"
+)
+
+// CampaignApprovalDebitFilter selects all completed approval fees so callers
+// can distinguish a missing debit from duplicate manual or automatic debits.
+func CampaignApprovalDebitFilter(customerID, campaignID uint) TransactionFilter {
+	operation := CampaignApprovalDebitOperation
+	fee, completed := TransactionTypeFee, TransactionStatusCompleted
+	return TransactionFilter{
+		CustomerID: &customerID, CampaignID: &campaignID,
+		Sources:   []string{CampaignApprovalAdminSource, CampaignApprovalReviewSource},
+		Operation: &operation, Type: &fee, Status: &completed,
+	}
 }

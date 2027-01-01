@@ -11,12 +11,17 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "External short-link 5xx rate exceeds 1%" }
-      - alert: ExternalShortlinkSpoolBacklog
-        expr: external_shortlink_spool_oldest_event_age_seconds > 300
+      - alert: ExternalShortlinkQueueBacklog
+        expr: external_shortlink_click_pending > 100000
         for: 5m
         labels: { severity: warning }
-        annotations: { summary: "External short-link spool has events older than five minutes" }
+        annotations: { summary: "External short-link has over 100,000 pending clicks" }
       - alert: ExternalShortlinkLostClicks
-        expr: increase(external_shortlink_spool_rejected_total[5m]) > 0
+        expr: increase(external_shortlink_click_dropped_total[5m]) > 0
         labels: { severity: critical }
         annotations: { summary: "External short-link dropped click events" }
+      - alert: ExternalShortlinkCachePressure
+        expr: external_shortlink_cache_weight_bytes / external_shortlink_cache_budget_bytes > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "External redirect cache exceeds 90% of its weighted capacity" }

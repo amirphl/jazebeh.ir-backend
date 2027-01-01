@@ -27,6 +27,7 @@ type BundleActionRepository interface {
 	Complete(context.Context, int64, time.Time, time.Time) error
 	Fail(context.Context, int64, time.Time, time.Time, string, string) error
 	Summary(context.Context, uint) (*models.BundleActionSummary, error)
+	SummariesByBundleIDs(context.Context, []uint) ([]*models.BundleActionSummary, error)
 	CampaignMetric(context.Context, uint, uint) (*models.BundleActionCampaignMetric, error)
 	TagMetrics(context.Context, uint) ([]*models.BundleActionTagMetric, error)
 	ActiveUIDSet(context.Context, uint, []string) (map[string]bool, error)
@@ -120,6 +121,9 @@ func (r *BundleActionRepositoryImpl) ClaimPending(ctx context.Context, limit int
 	if limit < 1 {
 		limit = 1
 	}
+	// PostgreSQL stores timestamps at microsecond precision. The worker uses
+	// this timestamp to verify that it still owns the persisted lease.
+	at = at.Truncate(time.Microsecond)
 	var out []*models.BundleActionFile
 	err := r.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []*models.BundleActionFile
@@ -480,6 +484,17 @@ SELECT campaign_id, tag_id, phase, action FROM marked`, bundleID, bundleID).Erro
 		at,
 	).Error
 }
+
+// SummariesByBundleIDs reads the stored action summaries for a page of bundles.
+func (r *BundleActionRepositoryImpl) SummariesByBundleIDs(ctx context.Context, bundleIDs []uint) ([]*models.BundleActionSummary, error) {
+	if len(bundleIDs) == 0 {
+		return nil, nil
+	}
+	var rows []*models.BundleActionSummary
+	err := r.getDB(ctx).Where("bundle_id IN ?", bundleIDs).Find(&rows).Error
+	return rows, err
+}
+
 func (r *BundleActionRepositoryImpl) Summary(ctx context.Context, bundleID uint) (*models.BundleActionSummary, error) {
 	var x models.BundleActionSummary
 	err := r.getDB(ctx).Where("bundle_id=?", bundleID).First(&x).Error

@@ -323,24 +323,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "object",
-                                            "properties": {
-                                                "access_token": {
-                                                    "type": "string"
-                                                },
-                                                "admin": {
-                                                    "$ref": "#/definitions/dto.AdminDTO"
-                                                },
-                                                "expires_in": {
-                                                    "type": "integer"
-                                                },
-                                                "refresh_token": {
-                                                    "type": "string"
-                                                },
-                                                "token_type": {
-                                                    "type": "string"
-                                                }
-                                            }
+                                            "$ref": "#/definitions/dto.AdminTokenResponse"
                                         }
                                     }
                                 }
@@ -543,7 +526,7 @@ const docTemplate = `{
         },
         "/api/v1/admin/campaigns/cancel": {
             "post": {
-                "description": "Cancel an approved campaign by admin and refund consumed budget to customer. Approved campaigns still require at least 2 minutes before schedule_at; a waiting-for-approval campaign that already missed schedule_at may also be cancelled.",
+                "description": "Cancel an approved campaign by admin and refund consumed budget to customer. Approved campaigns still require at least 2",
                 "consumes": [
                     "application/json"
                 ],
@@ -777,7 +760,7 @@ const docTemplate = `{
         },
         "/api/v1/admin/campaigns/reschedule": {
             "post": {
-                "description": "Admin reschedules an eligible campaign; schedule_at must be UTC and its Tehran-local time must be between 08:00 and 21:00. A waiting-for-approval campaign whose deadline was missed may still be rescheduled.",
+                "description": "Admin reschedules an eligible campaign; schedule_at must be UTC and its Tehran-local time must be between 08:00 and 21:00. A",
                 "consumes": [
                     "application/json"
                 ],
@@ -880,6 +863,532 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/action-metrics": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Read admin campaign action-metrics",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.CampaignActionMetricResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/bundle": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Read admin campaign bundle",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.GetBundleResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/click-report": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "text/csv"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Read admin campaign click-report",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Report attachment",
+                        "schema": {
+                            "type": "file"
+                        },
+                        "headers": {
+                            "Content-Disposition": {
+                                "type": "string",
+                                "description": "Attachment filename"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/export": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Read admin campaign export",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Report attachment",
+                        "schema": {
+                            "type": "file"
+                        },
+                        "headers": {
+                            "Content-Disposition": {
+                                "type": "string",
+                                "description": "Attachment filename"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/review": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Admin Get Campaign Review",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminCampaignReviewDetail"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid campaign ID",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Campaign not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Failed to load campaign review",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Campaign review data is unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/campaigns/{id}/smart-targeting/tags": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Campaigns"
+                ],
+                "summary": "Read admin campaign smart-targeting/tags",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Campaign ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Must match the campaign UUID in the resolved admin context",
+                        "name": "selected_campaign_uuid",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Return only tags saved in the selected campaign's selection; requires selected_campaign_uuid",
+                        "name": "used_in_campaign",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Case-insensitive tag name or display-title search (maximum 200 characters)",
+                        "name": "search",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "Return tags with capacity strictly greater than this value",
+                        "name": "capacity",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with bundle persona fit score greater than or equal to this value",
+                        "name": "min_bundle_persona_fit_score",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with Test phase average CTR greater than or equal to this value (ratio from 0 to 1)",
+                        "name": "min_test_phase_avg_ctr",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with overall average CTR greater than or equal to this value (ratio from 0 to 1)",
+                        "name": "min_overall_avg_ctr",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "tag_capacity",
+                            "bundle_persona_fit_score",
+                            "test_phase_avg_ctr",
+                            "overall_avg_ctr",
+                            "test_phase_avg_atr",
+                            "overall_avg_atr"
+                        ],
+                        "type": "string",
+                        "description": "Sort field. bundle_persona_fit_score requires a completed bundle evaluation.",
+                        "name": "sort_by",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "asc",
+                            "desc"
+                        ],
+                        "type": "string",
+                        "description": "Sort direction",
+                        "name": "sort_direction",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "Page number",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Items per page; limit is accepted as a backward-compatible alias",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Backward-compatible alias for page_size; ignored when page_size is supplied",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.ListSmartTargetingTagsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
                     "404": {
@@ -1015,14 +1524,28 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Filter created_at \u003e= start_date (RFC3339)",
+                        "description": "Report period start (RFC3339; maximum period is 31 days)",
                         "name": "start_date",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Filter created_at \u003c= end_date (RFC3339)",
+                        "description": "Report period end (RFC3339)",
                         "name": "end_date",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page number (default 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Rows per page (default 50, maximum 100)",
+                        "name": "page_size",
                         "in": "query"
                     }
                 ],
@@ -1182,6 +1705,277 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/admin/line-number-assignments": {
+            "get": {
+                "description": "Returns a paginated list of customer line-number assignments joined with line-number fields.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Line Number Assignments"
+                ],
+                "summary": "Admin List Customer Line Number Assignments",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Filter by customer ID",
+                        "name": "customer_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Filter by line number ID",
+                        "name": "line_number_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Filter by line number active status",
+                        "name": "is_active",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page number (default 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Rows per page (default 50, maximum 100)",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminLineNumberAssignmentsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Assigns each customer and line-number pair independently while preserving request order. A processed batch returns HTTP 200 with one result per item. Per-pair statuses are assigned, already_assigned, customer_not_found, line_number_not_found, or internal_error.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Line Number Assignments"
+                ],
+                "summary": "Admin Assign Customer Line Numbers",
+                "parameters": [
+                    {
+                        "description": "Assignment batch payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.AdminLineNumberAssignmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminLineNumberAssignmentBatchResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Removes each customer and line-number pair independently while preserving request order. A processed batch returns HTTP 200 with one result per item. Per-pair statuses are deassigned, already_deassigned, customer_not_found, line_number_not_found, or internal_error.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Line Number Assignments"
+                ],
+                "summary": "Admin Deassign Customer Line Numbers",
+                "parameters": [
+                    {
+                        "description": "Deassignment batch payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.AdminLineNumberAssignmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminLineNumberAssignmentBatchResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/line-number-assignments/{customer_id}": {
+            "delete": {
+                "description": "Removes all line-number assignments owned by the given customer. A customer with no assignments succeeds with removed_count set to zero.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Line Number Assignments"
+                ],
+                "summary": "Admin Clear Customer Line Number Assignments",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Customer ID",
+                        "name": "customer_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminClearLineNumberAssignmentsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/admin/line-numbers/": {
             "get": {
                 "description": "Retrieve all line numbers",
@@ -1284,7 +2078,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Create a line number with name (optional), unique value, price factor, priority (optional), and is_active (optional). If the line number already exists, its mutable fields are updated.",
+                "description": "Create a line number or update an existing line's mutable fields.\nusage_type is advertising or own_users; new lines default to own_users for candoo and persiafava and advertising for other providers, and existing lines preserve it when omitted.\nsmart_targeting_color_selection is black or white-then-pink; it defaults to white-then-pink for new lines and is preserved on existing lines when omitted. For persiafava it also applies to standard Bundle SMS selection.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1445,6 +2239,68 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/admin/line-numbers/{uuid}/revisions": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin Line Numbers"
+                ],
+                "summary": "List line number revisions (Admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Line number UUID",
+                        "name": "uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/dto.AdminLineNumberRevisionDTO"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid UUID",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Line number not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "History retrieval failed",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/admin/media/upload": {
             "post": {
                 "security": [
@@ -1452,7 +2308,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Upload an image, video, excel, or pdf file for a customer (jpg/jpeg/png/gif/webp/mp4/mov/webm/mkv/xlsx/xls/xlsm/pdf, \u003c=100MB)",
+                "description": "Upload an image, video, excel, or pdf file for a customer (jpg/jpeg/png/gif/webp/mp4/mov/webm/mkv/xlsx/xls/xlsm/pdf,",
                 "consumes": [
                     "multipart/form-data"
                 ],
@@ -1795,7 +2651,7 @@ const docTemplate = `{
         },
         "/api/v1/admin/payments/deposit-receipts": {
             "get": {
-                "description": "Lists deposit receipts with optional filters and previews.",
+                "description": "Lists deposit receipts with optional filters, previews, and note (including an empty note), with page metadata.",
                 "produces": [
                     "application/json"
                 ],
@@ -1830,13 +2686,25 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "description": "Limit (default 50)",
+                        "description": "Page number (default 1, minimum 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (default 50, minimum 1)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Legacy page size (default 50); use with offset",
                         "name": "limit",
                         "in": "query"
                     },
                     {
                         "type": "integer",
-                        "description": "Offset",
+                        "description": "Legacy zero-based offset; use with limit",
                         "name": "offset",
                         "in": "query"
                     },
@@ -1867,7 +2735,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid language",
+                        "description": "Invalid query parameter",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -2010,9 +2878,222 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/admin/payments/transaction-invoices": {
+            "post": {
+                "description": "Creates an editable invoice for a transaction UUID. Optionally supply a positive invoice_number; if omitted, the server allocates a unique number starting at 1000 or above. Dates use Jalali YYYY-MM-DD; amounts are whole tomans. Line totals and service subtotal are calculated by the server; submitted values are ignored. Line total is editable total minus discount; omitted tax defaults to 10 percent of subtotal. Explicit totals override calculations. An active or external invoice, or an already-used invoice_number, causes a conflict. Returns the saved invoice including its final number.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Create transaction invoice",
+                "parameters": [
+                    {
+                        "description": "Invoice content",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.TransactionInvoiceCreateSwagger"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid invoice number, date, or content",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Active invoice, external invoice, or invoice number already in use",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/payments/transaction-invoices/{transaction_uuid}": {
+            "get": {
+                "description": "Returns the active invoice; deleted invoices are hidden. Amounts are in tomans and dates use Jalali YYYY-MM-DD.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Get transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Omitted fields are preserved; null clears a field. invoice_date and invoice_number may be changed; invoice_number must be a positive unique number. Changing it preserves the invoice's internal ID and references. An items array replaces existing items in order. Submitted line totals and service subtotal are ignored; line totals and subtotal are recalculated from items, while default tax and payable recalculate when dependencies change unless explicitly supplied. Returns the saved invoice. A duplicate invoice_number returns 409.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Update transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Invoice content",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.TransactionInvoiceUpdateSwagger"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.TransactionInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid invoice number, date, or content",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Invoice number is already in use",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Soft-deletes the active invoice, permitting a replacement invoice or external link.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Delete transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/admin/payments/transactions": {
             "get": {
-                "description": "Lists filtered transactions where source=payment_callback_increase_customer_free_plus_credit and operation=increase_customer_free_plus_credit, including full customer details per transaction.",
+                "description": "Lists filtered transactions where source=payment_callback_increase_customer_free_plus_credit and",
                 "produces": [
                     "application/json"
                 ],
@@ -2170,6 +3251,82 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/payments/transactions/{transaction_uuid}/invoice": {
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments Admin"
+                ],
+                "summary": "Detach uploaded invoice from transaction",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/dto.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.AdminDetachInvoiceResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -2976,7 +4133,7 @@ const docTemplate = `{
         },
         "/api/v1/admin/tickets/reply": {
             "post": {
-                "description": "Admin creates a response to an existing ticket; new ticket shares correlation ID with the original. Supports multipart or JSON.",
+                "description": "Admin creates a response to an existing ticket; new ticket shares correlation ID with the original. Supports multipart or",
                 "consumes": [
                     "multipart/form-data",
                     "application/json"
@@ -3172,24 +4329,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "object",
-                                            "properties": {
-                                                "access_token": {
-                                                    "type": "string"
-                                                },
-                                                "customer": {
-                                                    "$ref": "#/definitions/dto.AuthCustomerDTO"
-                                                },
-                                                "expires_in": {
-                                                    "type": "integer"
-                                                },
-                                                "refresh_token": {
-                                                    "type": "string"
-                                                },
-                                                "token_type": {
-                                                    "type": "string"
-                                                }
-                                            }
+                                            "$ref": "#/definitions/dto.CustomerTokenResponse"
                                         }
                                     }
                                 }
@@ -3395,27 +4535,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "object",
-                                            "properties": {
-                                                "access_token": {
-                                                    "type": "string"
-                                                },
-                                                "customer": {
-                                                    "$ref": "#/definitions/dto.AuthCustomerDTO"
-                                                },
-                                                "expires_in": {
-                                                    "type": "integer"
-                                                },
-                                                "password_changed_at": {
-                                                    "type": "string"
-                                                },
-                                                "refresh_token": {
-                                                    "type": "string"
-                                                },
-                                                "token_type": {
-                                                    "type": "string"
-                                                }
-                                            }
+                                            "$ref": "#/definitions/dto.PasswordResetTokenResponse"
                                         }
                                     }
                                 }
@@ -3445,7 +4565,7 @@ const docTemplate = `{
         },
         "/api/v1/auth/signup": {
             "post": {
-                "description": "Register a new user account with mobile verification. National ID is required for individual, independent_company, and marketing_agency account types.",
+                "description": "Register a new user account with mobile verification. National ID is required for individual, independent_company, and",
                 "consumes": [
                     "application/json"
                 ],
@@ -3543,24 +4663,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "object",
-                                            "properties": {
-                                                "access_token": {
-                                                    "type": "string"
-                                                },
-                                                "customer": {
-                                                    "$ref": "#/definitions/dto.AuthCustomerDTO"
-                                                },
-                                                "expires_in": {
-                                                    "type": "integer"
-                                                },
-                                                "refresh_token": {
-                                                    "type": "string"
-                                                },
-                                                "token_type": {
-                                                    "type": "string"
-                                                }
-                                            }
+                                            "$ref": "#/definitions/dto.CustomerTokenResponse"
                                         }
                                     }
                                 }
@@ -4315,7 +5418,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a page of tags for an owned bundle before a campaign exists, including whether each tag was scheduler-used in an operational campaign of the bundle, materialized Bundle/tag Test totals and CTR, plus Bundle/tag overall CTR. A tag is scheduler-used only when an audience attribution exists for a running, interrupted, executed, or expired campaign; both Test and Execution phases count. When current score rows exist, their tag and score snapshots are authoritative; otherwise the endpoint falls back to active live tags with null evaluation fields. selected_tag_ids and the selection summary are empty; submit chosen IDs with campaign creation.",
+                "description": "Returns a page of tags for an owned bundle before a campaign exists, including whether each tag was scheduler-used in an",
                 "produces": [
                     "application/json"
                 ],
@@ -4334,6 +5437,19 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "format": "uuid",
+                        "description": "Owned campaign UUID that scopes selection state, attribution counts, and the used_in_campaign filter",
+                        "name": "selected_campaign_uuid",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Return only tags saved in the selected campaign's selection; requires selected_campaign_uuid",
+                        "name": "used_in_campaign",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "Case-insensitive tag name or display-title search (maximum 200 characters)",
                         "name": "search",
                         "in": "query"
@@ -4346,12 +5462,30 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "enum": [
-                            "tag_capacity",
-                            "bundle_persona_fit_score",
-                            "test_phase_avg_ctr",
-                            "overall_avg_ctr"
-                        ],
+                        "maximum": 100,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with bundle persona fit score greater than or equal to this value",
+                        "name": "min_bundle_persona_fit_score",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with Test phase average CTR greater than or equal to this value (ratio from 0 to 1)",
+                        "name": "min_test_phase_avg_ctr",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number",
+                        "description": "Return tags with overall average CTR greater than or equal to this value (ratio from 0 to 1)",
+                        "name": "min_overall_avg_ctr",
+                        "in": "query"
+                    },
+                    {
                         "type": "string",
                         "description": "Sort field. bundle_persona_fit_score requires a completed bundle evaluation.",
                         "name": "sort_by",
@@ -4395,7 +5529,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Available tag page",
+                        "description": "Tag page and selection state for the optional campaign",
                         "schema": {
                             "allOf": [
                                 {
@@ -4413,7 +5547,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid bundle ID, capacity, pagination, search, or sort; persona score unavailable",
+                        "description": "Invalid bundle ID, campaign UUID, used_in_campaign, capacity, pagination, search, or sort; campaign from another bundle; persona score unavailable",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -4425,19 +5559,19 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Bundle belongs to another customer",
+                        "description": "Bundle or selected campaign belongs to another customer",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
                     "404": {
-                        "description": "Bundle not found",
+                        "description": "Bundle or selected campaign not found",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
                     "500": {
-                        "description": "Tag or evaluation lookup failed",
+                        "description": "Tag, evaluation, or selection lookup failed",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -4713,9 +5847,19 @@ const docTemplate = `{
                         "required": true
                     },
                     {
+                        "enum": [
+                            "newest",
+                            "oldest",
+                            "phase_test_first",
+                            "phase_execution_first",
+                            "highest_click_rate",
+                            "lowest_click_rate",
+                            "schedule_at_asc",
+                            "schedule_at_desc"
+                        ],
                         "type": "string",
                         "default": "newest",
-                        "description": "Order by (newest|oldest|phase_test_first|phase_execution_first|highest_click_rate|lowest_click_rate|schedule_at_asc|schedule_at_desc)",
+                        "description": "Campaign ordering",
                         "name": "orderby",
                         "in": "query"
                     },
@@ -4727,7 +5871,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by status (initiated|in-progress|waiting-for-approval|approved|rejected|running|executed|expired|cancelled|cancelled-by-admin)",
+                        "description": "Filter by campaign status",
                         "name": "status",
                         "in": "query"
                     }
@@ -4836,7 +5980,7 @@ const docTemplate = `{
         },
         "/api/v1/campaigns/audience-click-report": {
             "post": {
-                "description": "Export one Excel worksheet containing every unique audience UID, click result, and current Bundle action membership for selected campaigns owned by the authenticated customer. This synchronous compatibility endpoint supports at most 250,000 rows. For larger reports, create an asynchronous job at POST /api/v1/campaigns/audience-click-report/jobs, poll its status, then download the completed XLSX. Delivery status is unavailable in the stored audience mapping and is reported as unknown.",
+                "description": "Export one Excel worksheet containing every unique audience UID, click result, and current Bundle action membership for",
                 "consumes": [
                     "application/json"
                 ],
@@ -4900,7 +6044,7 @@ const docTemplate = `{
         },
         "/api/v1/campaigns/audience-click-report/jobs": {
             "post": {
-                "description": "Queues a large audience report. Poll the returned job and download it after completion; completed files expire after 24 hours.",
+                "description": "Queues a large audience report. Poll the returned job and download it after completion; completed files expire after 24",
                 "consumes": [
                     "application/json"
                 ],
@@ -6007,7 +7151,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Score-class selection; omitted reuses the campaign selection, with an empty campaign selection meaning A, B, and C",
+                        "description": "Score classes; omitted uses campaign selection, or A/B/C when empty",
                         "name": "request",
                         "in": "body",
                         "schema": {
@@ -6098,7 +7242,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Retrieves the current execution-audience calculation for an owned Smart Targeting Execution campaign. A ready calculation is finalizable only when is_current is true and recalculation_required is false.",
+                "description": "Retrieves the current execution-audience calculation for an owned Smart Targeting Execution campaign. A ready calculation is",
                 "produces": [
                     "application/json"
                 ],
@@ -6118,7 +7262,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Current execution audience calculation retrieved successfully",
+                        "description": "Current execution audience calculation",
                         "schema": {
                             "allOf": [
                                 {
@@ -6173,7 +7317,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Queues an asynchronous, non-reserving audience selection for an editable Smart Targeting Execution campaign. Finalization must provide the returned calculation ID after its status becomes ready and current.",
+                "description": "Queues an asynchronous, non-reserving audience selection for an editable Smart Targeting Execution campaign. Finalization",
                 "produces": [
                     "application/json"
                 ],
@@ -6193,7 +7337,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "202": {
-                        "description": "Execution audience calculation requested successfully",
+                        "description": "Execution audience calculation requested",
                         "schema": {
                             "allOf": [
                                 {
@@ -6250,7 +7394,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Retrieves an owned execution-audience calculation by ID. A calculation can be finalized only when status is ready, is_current is true, and recalculation_required is false.",
+                "description": "Retrieves an owned execution-audience calculation by ID. A calculation can be finalized only when status is ready,",
                 "produces": [
                     "application/json"
                 ],
@@ -6278,7 +7422,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Execution audience calculation retrieved successfully",
+                        "description": "Execution audience calculation retrieved",
                         "schema": {
                             "allOf": [
                                 {
@@ -6335,7 +7479,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns every selected tag ID and the raw-capacity summary for an owned campaign. The result is independent of tag-table pagination.",
+                "description": "Returns every selected tag ID and the raw-capacity summary for an owned campaign. The result is independent of tag-table",
                 "produces": [
                     "application/json"
                 ],
@@ -6410,7 +7554,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Atomically replaces the complete selected-tag set for an editable Smart Targeting campaign. All IDs must be unique and available in the bundle's current score snapshot, or in active live tags when no score rows exist; at least one ID is required.",
+                "description": "Atomically replaces the complete selected-tag set for an editable Smart Targeting campaign. All IDs must be unique and",
                 "consumes": [
                     "application/json"
                 ],
@@ -6499,7 +7643,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Selects up to count available tags from the complete normalized snapshot-first search and sort order—not only the visible page—and atomically replaces the campaign's complete selection.",
+                "description": "Selects up to count available tags from the complete normalized snapshot-first search and sort order—not only the visible",
                 "consumes": [
                     "application/json"
                 ],
@@ -6588,7 +7732,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a page of tags for an owned campaign, each row's selected state, whether the tag was scheduler-used in an operational campaign of the bundle, materialized Bundle/tag Test CTR and overall CTR, nullable per-Campaign Test totals and CTR, the complete selected_tag_ids set across all pages, and the complete selection capacity summary. A tag is scheduler-used only when an audience attribution exists for a running, interrupted, executed, or expired campaign; both Test and Execution phases count. Execution Campaigns default to Test CTR descending, then persona-fit score descending, then database order. When the bundle has current score rows, tag names, display titles, personas, capacities, fit scores, and score explanations come from that completed evaluation snapshot. Otherwise active live tags are returned and evaluation fields are null.",
+                "description": "Returns a page of tags for an owned campaign, each row's selected state, whether the tag was scheduler-used in an",
                 "produces": [
                     "application/json"
                 ],
@@ -6619,12 +7763,6 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "enum": [
-                            "tag_capacity",
-                            "bundle_persona_fit_score",
-                            "test_phase_avg_ctr",
-                            "overall_avg_ctr"
-                        ],
                         "type": "string",
                         "description": "Sort field. bundle_persona_fit_score requires a completed bundle evaluation.",
                         "name": "sort_by",
@@ -6864,7 +8002,7 @@ const docTemplate = `{
         },
         "/api/v1/campaigns/{uuid}/test-send": {
             "post": {
-                "description": "Send a best-effort test message for a campaign to a target phone number",
+                "description": "Send a campaign test message. When review is enabled, provide a unique key of at most 128 characters in the JSON idempotency_key field or Idempotency-Key header. If both are supplied they must match. Reuse the key for retries; successful review is required before delivery.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6882,6 +8020,12 @@ const docTemplate = `{
                         "name": "uuid",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Unique request key, alternative to JSON idempotency_key (maximum 128 characters)",
+                        "name": "Idempotency-Key",
+                        "in": "header"
                     },
                     {
                         "description": "Campaign test-send target",
@@ -6942,6 +8086,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/dto.APIResponse"
                         }
                     },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
                     "429": {
                         "description": "Too Many Requests",
                         "schema": {
@@ -6950,6 +8100,18 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -7210,6 +8372,7 @@ const docTemplate = `{
         },
         "/api/v1/line-numbers/active": {
             "get": {
+                "description": "Returns active line numbers assigned to the authenticated customer, including each line's usage_type (advertising or own_users) and price factor.",
                 "produces": [
                     "application/json"
                 ],
@@ -7550,7 +8713,7 @@ const docTemplate = `{
         },
         "/api/v1/payments/deposit-receipts": {
             "get": {
-                "description": "Returns the user's submitted deposit receipts with status and metadata.",
+                "description": "Returns the user's submitted deposit receipts with status, metadata, and note (including an empty note).",
                 "produces": [
                     "application/json"
                 ],
@@ -7563,6 +8726,18 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Language filter (FA or EN)",
                         "name": "lang",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page number (default 1, minimum 1)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (default 50, minimum 1)",
+                        "name": "page_size",
                         "in": "query"
                     }
                 ],
@@ -7586,7 +8761,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid language",
+                        "description": "Invalid language or pagination",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -7606,7 +8781,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Upload a bank deposit receipt file (base64) for finance review; balance is credited only after approval.",
+                "description": "Upload a bank deposit receipt file (base64) for finance review with an optional note of up to 2,000 Unicode characters; balance is credited only after approval.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8040,6 +9215,71 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/payments/transaction-invoices/{transaction_uuid}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Downloads the customer's saved invoice as a PDF attachment. Errors use the JSON API response envelope.",
+                "produces": [
+                    "application/pdf",
+                    "application/json"
+                ],
+                "tags": [
+                    "Payments"
+                ],
+                "summary": "Get transaction invoice",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Transaction UUID",
+                        "name": "transaction_uuid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Invoice PDF attachment",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid transaction UUID",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid authentication, or inactive customer",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Transaction belongs to another customer",
+                        "schema": {
+                            "$ref": "#/definitions/dto.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction or invoice not found",
                         "schema": {
                             "$ref": "#/definitions/dto.APIResponse"
                         }
@@ -9108,6 +10348,9 @@ const docTemplate = `{
                 },
                 "price_factor": {
                     "type": "number"
+                },
+                "usage_type": {
+                    "type": "string"
                 }
             }
         },
@@ -9236,6 +10479,189 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.AdminCampaignReviewCriterion": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "evidence": {
+                    "type": "string"
+                },
+                "points": {
+                    "type": "integer"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminCampaignReviewDetail": {
+            "type": "object",
+            "properties": {
+                "ai": {
+                    "$ref": "#/definitions/dto.AdminCampaignReviewStage"
+                },
+                "algorithmic": {
+                    "$ref": "#/definitions/dto.AdminCampaignReviewStage"
+                },
+                "approval_progress": {
+                    "type": "string"
+                },
+                "campaign_id": {
+                    "type": "integer"
+                },
+                "classification": {
+                    "type": "string"
+                },
+                "completed_at": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "criteria": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminCampaignReviewCriterion"
+                    }
+                },
+                "current_stage": {
+                    "type": "string"
+                },
+                "final_explanation": {
+                    "type": "string"
+                },
+                "final_result": {
+                    "type": "string"
+                },
+                "input_hash": {
+                    "type": "string"
+                },
+                "policy_version": {
+                    "type": "string"
+                },
+                "preparation_diagnostics": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminCampaignReviewDiagnostic"
+                    }
+                },
+                "progress": {
+                    "type": "string"
+                },
+                "review_id": {
+                    "type": "integer"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "total_points": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminCampaignReviewDiagnostic": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminCampaignReviewRuleContribution": {
+            "type": "object",
+            "properties": {
+                "decision": {
+                    "type": "string"
+                },
+                "explanation": {
+                    "type": "string"
+                },
+                "rule_code": {
+                    "type": "string"
+                },
+                "rule_version": {
+                    "type": "string"
+                },
+                "score_delta": {
+                    "type": "number"
+                }
+            }
+        },
+        "dto.AdminCampaignReviewStage": {
+            "type": "object",
+            "properties": {
+                "decision": {
+                    "type": "string"
+                },
+                "error": {
+                    "$ref": "#/definitions/dto.AdminCampaignReviewDiagnostic"
+                },
+                "evaluated_at": {
+                    "type": "string"
+                },
+                "explanation": {
+                    "type": "string"
+                },
+                "model_name": {
+                    "type": "string"
+                },
+                "rule_contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminCampaignReviewRuleContribution"
+                    }
+                },
+                "score": {
+                    "type": "number"
+                }
+            }
+        },
+        "dto.AdminCampaignReviewSummary": {
+            "type": "object",
+            "properties": {
+                "approval_progress": {
+                    "type": "string"
+                },
+                "classification": {
+                    "type": "string"
+                },
+                "final_result": {
+                    "type": "string"
+                },
+                "progress": {
+                    "type": "string"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "total_points": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.AdminCancelCampaignRequest": {
             "type": "object",
             "required": [
@@ -9348,7 +10774,7 @@ const docTemplate = `{
                 },
                 "amount_with_tax": {
                     "type": "integer",
-                    "maximum": 1000000000,
+                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "customer_id": {
@@ -9391,6 +10817,20 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.AdminClearLineNumberAssignmentsResponse": {
+            "type": "object",
+            "properties": {
+                "customer_id": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "removed_count": {
+                    "type": "integer"
+                }
+            }
+        },
         "dto.AdminCreateLineNumberRequest": {
             "type": "object",
             "required": [
@@ -9417,10 +10857,26 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "provider": {
+                    "description": "TODO: add more providers here as needed",
                     "type": "string",
                     "enum": [
                         "payamsms",
-                        "candoo"
+                        "candoo",
+                        "persiafava"
+                    ]
+                },
+                "smart_targeting_color_selection": {
+                    "type": "string",
+                    "enum": [
+                        "black",
+                        "white-then-pink"
+                    ]
+                },
+                "usage_type": {
+                    "type": "string",
+                    "enum": [
+                        "advertising",
+                        "own_users"
                     ]
                 }
             }
@@ -9828,6 +11284,9 @@ const docTemplate = `{
         "dto.AdminCustomersSharesResponse": {
             "type": "object",
             "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -9836,6 +11295,12 @@ const docTemplate = `{
                 },
                 "message": {
                     "type": "string"
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
                 },
                 "sum_agency_share_with_tax": {
                     "type": "integer"
@@ -9873,6 +11338,23 @@ const docTemplate = `{
                 "uuid": {
                     "type": "string",
                     "example": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                }
+            }
+        },
+        "dto.AdminDetachInvoiceResponse": {
+            "type": "object",
+            "properties": {
+                "customer_invoice_uuid": {
+                    "type": "string"
+                },
+                "detached": {
+                    "type": "boolean"
+                },
+                "invoice_type": {
+                    "type": "string"
+                },
+                "transaction_uuid": {
+                    "type": "string"
                 }
             }
         },
@@ -10012,6 +11494,12 @@ const docTemplate = `{
                 "platform_settings_id": {
                     "type": "integer"
                 },
+                "platform_settings_name": {
+                    "type": "string"
+                },
+                "review_summary": {
+                    "$ref": "#/definitions/dto.AdminCampaignReviewSummary"
+                },
                 "sample_size_per_tag": {
                     "type": "integer"
                 },
@@ -10049,6 +11537,12 @@ const docTemplate = `{
                 "total_clicks": {
                     "type": "integer"
                 },
+                "total_delivered": {
+                    "type": "integer"
+                },
+                "total_sent": {
+                    "type": "integer"
+                },
                 "updated_at": {
                     "type": "string"
                 },
@@ -10068,6 +11562,121 @@ const docTemplate = `{
                 },
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentBatchResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminLineNumberAssignmentResult"
+                    }
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentDTO": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "customer_id": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "line_number": {
+                    "type": "string"
+                },
+                "line_number_id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "usage_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentPair": {
+            "type": "object",
+            "required": [
+                "customer_id",
+                "line_number_id"
+            ],
+            "properties": {
+                "customer_id": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "line_number_id": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentRequest": {
+            "type": "object",
+            "required": [
+                "items"
+            ],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminLineNumberAssignmentPair"
+                    }
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentResult": {
+            "type": "object",
+            "properties": {
+                "customer_id": {
+                    "type": "integer"
+                },
+                "line_number_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.AdminLineNumberAssignmentsResponse": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AdminLineNumberAssignmentDTO"
+                    }
+                },
+                "message": {
+                    "type": "string"
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
                 }
             }
         },
@@ -10098,7 +11707,13 @@ const docTemplate = `{
                 "provider": {
                     "type": "string"
                 },
+                "smart_targeting_color_selection": {
+                    "type": "string"
+                },
                 "updated_at": {
+                    "type": "string"
+                },
+                "usage_type": {
                     "type": "string"
                 },
                 "uuid": {
@@ -10129,6 +11744,47 @@ const docTemplate = `{
                 },
                 "total_sent": {
                     "type": "integer"
+                }
+            }
+        },
+        "dto.AdminLineNumberRevisionDTO": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "line_number": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "price_factor": {
+                    "type": "number"
+                },
+                "priority": {
+                    "type": "integer"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "smart_targeting_color_selection": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "usage_type": {
+                    "type": "string"
+                },
+                "uuid": {
+                    "type": "string"
                 }
             }
         },
@@ -10376,7 +12032,7 @@ const docTemplate = `{
             "properties": {
                 "amount_with_tax": {
                     "type": "integer",
-                    "maximum": 1000000000,
+                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "customer_id": {
@@ -10579,6 +12235,26 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.AdminTokenResponse": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "admin": {
+                    "$ref": "#/definitions/dto.AdminDTO"
+                },
+                "expires_in": {
+                    "type": "integer"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "token_type": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.AdminTransactionCustomerInfo": {
             "type": "object",
             "properties": {
@@ -10671,7 +12347,16 @@ const docTemplate = `{
                     "type": "object",
                     "additionalProperties": {}
                 },
+                "note": {
+                    "type": "string"
+                },
                 "operation": {
+                    "type": "string"
+                },
+                "receipt_method": {
+                    "type": "boolean"
+                },
+                "receipt_uuid": {
                     "type": "string"
                 },
                 "source": {
@@ -10679,6 +12364,9 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                },
+                "transaction_invoice_id": {
+                    "type": "integer"
                 },
                 "uuid": {
                     "type": "string"
@@ -10729,7 +12417,22 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "payamsms",
-                        "candoo"
+                        "candoo",
+                        "persiafava"
+                    ]
+                },
+                "smart_targeting_color_selection": {
+                    "type": "string",
+                    "enum": [
+                        "black",
+                        "white-then-pink"
+                    ]
+                },
+                "usage_type": {
+                    "type": "string",
+                    "enum": [
+                        "advertising",
+                        "own_users"
                     ]
                 }
             }
@@ -11163,10 +12866,23 @@ const docTemplate = `{
                 "count"
             ],
             "properties": {
+                "capacity": {
+                    "type": "integer",
+                    "minimum": 0
+                },
                 "count": {
                     "type": "integer",
                     "maximum": 10000,
                     "minimum": 1
+                },
+                "min_bundle_persona_fit_score": {
+                    "type": "number"
+                },
+                "min_overall_avg_ctr": {
+                    "type": "number"
+                },
+                "min_test_phase_avg_ctr": {
+                    "type": "number"
                 },
                 "search": {
                     "type": "string",
@@ -11177,6 +12893,9 @@ const docTemplate = `{
                 },
                 "sort_direction": {
                     "type": "string"
+                },
+                "used_in_campaign": {
+                    "type": "boolean"
                 }
             }
         },
@@ -11814,9 +13533,9 @@ const docTemplate = `{
             ],
             "properties": {
                 "amount": {
-                    "description": "Amount in Tomans (minimum 1000, maximum 1000000000)",
+                    "description": "Amount including tax in tomans",
                     "type": "integer",
-                    "maximum": 1000000000,
+                    "maximum": 2200000000,
                     "minimum": 1000
                 },
                 "lang": {
@@ -12331,6 +14050,26 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.CustomerTokenResponse": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "customer": {
+                    "$ref": "#/definitions/dto.AuthCustomerDTO"
+                },
+                "expires_in": {
+                    "type": "integer"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "token_type": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.DepositInfoDTO": {
             "type": "object",
             "properties": {
@@ -12381,6 +14120,9 @@ const docTemplate = `{
                 "customer_id": {
                     "type": "integer"
                 },
+                "customer_invoice_uuid": {
+                    "type": "string"
+                },
                 "file_name": {
                     "type": "string"
                 },
@@ -12388,6 +14130,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "lang": {
+                    "type": "string"
+                },
+                "note": {
                     "type": "string"
                 },
                 "preview_base64": {
@@ -12403,6 +14148,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "status_reason": {
+                    "type": "string"
+                },
+                "transaction_invoice_id": {
+                    "type": "integer"
+                },
+                "transaction_uuid": {
                     "type": "string"
                 },
                 "uuid": {
@@ -12871,6 +14622,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/dto.DepositReceiptItem"
                     }
+                },
+                "pagination": {
+                    "$ref": "#/definitions/dto.ReceiptPagination"
                 }
             }
         },
@@ -13149,6 +14903,29 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.PasswordResetTokenResponse": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "customer": {
+                    "$ref": "#/definitions/dto.AuthCustomerDTO"
+                },
+                "expires_in": {
+                    "type": "integer"
+                },
+                "password_changed_at": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "token_type": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.PhoneWithAdLink": {
             "type": "object",
             "required": [
@@ -13307,6 +15084,30 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.ReceiptPagination": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer"
+                },
+                "next_offset": {
+                    "type": "integer"
+                },
+                "offset": {
+                    "type": "integer"
+                },
+                "page": {
+                    "description": "Present for aligned page boundaries.",
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "total_pages": {
+                    "type": "integer"
+                }
+            }
+        },
         "dto.ReplaceSmartTargetingSelectionRequest": {
             "type": "object",
             "required": [
@@ -13392,6 +15193,10 @@ const docTemplate = `{
                 "target_phone_number"
             ],
             "properties": {
+                "idempotency_key": {
+                    "type": "string",
+                    "example": "7c861d96-2c2d-4a2a-a145-16efcbbe6487"
+                },
                 "target_phone_number": {
                     "type": "string"
                 }
@@ -13403,6 +15208,9 @@ const docTemplate = `{
                 "delivery": {
                     "type": "string"
                 },
+                "duplicate": {
+                    "type": "boolean"
+                },
                 "message": {
                     "type": "string"
                 },
@@ -13410,6 +15218,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "recipient": {
+                    "type": "string"
+                },
+                "review_id": {
+                    "type": "integer"
+                },
+                "review_result": {
                     "type": "string"
                 },
                 "warning": {
@@ -13658,6 +15472,10 @@ const docTemplate = `{
         "dto.SmartTargetingTagItem": {
             "type": "object",
             "properties": {
+                "attributed_audience_count": {
+                    "description": "AttributedAudienceCount counts persisted scheduler attributions for the\ncampaign, bundle, and tag across Test and Execution records. It remains\nzero for selected tags that have not yet been attributed.",
+                    "type": "integer"
+                },
                 "bundle_persona_fit_score": {
                     "type": "number"
                 },
@@ -13673,6 +15491,9 @@ const docTemplate = `{
                 "fit_level": {
                     "type": "string"
                 },
+                "overall_action_count": {
+                    "type": "integer"
+                },
                 "overall_avg_atr": {
                     "type": "number"
                 },
@@ -13680,14 +15501,18 @@ const docTemplate = `{
                     "description": "OverallAvgCTR is Bundle-scoped across attributable Test and Execution\nCampaigns and remains null when no attributed audience has been delivered.",
                     "type": "number"
                 },
+                "overall_eligible_delivered_count": {
+                    "type": "integer"
+                },
                 "relation_type": {
                     "type": "string"
                 },
                 "selected": {
+                    "description": "Selected reports saved membership in the campaign supplying the current\nlist context and is false when that context is absent.",
                     "type": "boolean"
                 },
                 "selected_count": {
-                    "description": "Campaign-specific fields are populated only by the campaign-scoped tag\nendpoint and remain null before a report has been prepared.",
+                    "description": "Campaign-specific report fields are populated by the campaign-scoped tag\nendpoint. They remain null before that Campaign's report has been\nprepared.",
                     "type": "integer"
                 },
                 "sent_count": {
@@ -13704,8 +15529,14 @@ const docTemplate = `{
                 "tag_id": {
                     "type": "integer"
                 },
+                "test_action_count": {
+                    "type": "integer"
+                },
                 "test_campaign_ctr": {
                     "type": "number"
+                },
+                "test_eligible_delivered_count": {
+                    "type": "integer"
                 },
                 "test_phase_avg_atr": {
                     "description": "ATR values use the same Bundle scope as CTR.",
@@ -13714,6 +15545,16 @@ const docTemplate = `{
                 "test_phase_avg_ctr": {
                     "description": "TestPhaseAvgCTR is the weighted Bundle/tag Test CTR. It is null when the\nmaterialized denominator is zero or no Test report exists.",
                     "type": "number"
+                },
+                "total_overall_click_count": {
+                    "type": "integer"
+                },
+                "total_overall_delivered_count": {
+                    "type": "integer"
+                },
+                "total_overall_selected_count": {
+                    "description": "raw counts",
+                    "type": "integer"
                 },
                 "total_test_click_count": {
                     "type": "integer"
@@ -13729,6 +15570,10 @@ const docTemplate = `{
                 },
                 "used_in_bundle": {
                     "description": "UsedInBundle reports whether the scheduler has actually attributed this\ntag to at least one audience in a running, interrupted, executed, or\nexpired campaign for this bundle. Both Test and Execution phases count.",
+                    "type": "boolean"
+                },
+                "used_in_campaign": {
+                    "description": "UsedInCampaign matches Selected: both derive from saved selection\nmembership. It does not imply scheduler attribution.",
                     "type": "boolean"
                 }
             }
@@ -13851,7 +15696,7 @@ const docTemplate = `{
             "properties": {
                 "amount": {
                     "type": "integer",
-                    "maximum": 1000000000,
+                    "maximum": 8800000000,
                     "minimum": 1000
                 },
                 "content_type": {
@@ -13880,6 +15725,10 @@ const docTemplate = `{
                         "FA",
                         "EN"
                     ]
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": 2000
                 }
             }
         },
@@ -14022,8 +15871,17 @@ const docTemplate = `{
                     "type": "object",
                     "additionalProperties": {}
                 },
+                "note": {
+                    "type": "string"
+                },
                 "operation": {
                     "description": "Operation name for display",
+                    "type": "string"
+                },
+                "receipt_method": {
+                    "type": "boolean"
+                },
+                "receipt_uuid": {
                     "type": "string"
                 },
                 "refund": {
@@ -14037,6 +15895,10 @@ const docTemplate = `{
                 "status": {
                     "description": "Transaction status",
                     "type": "string"
+                },
+                "transaction_invoice_id": {
+                    "description": "Active structured invoice discovery hint",
+                    "type": "integer"
                 },
                 "uuid": {
                     "description": "Transaction UUID",
@@ -14090,6 +15952,309 @@ const docTemplate = `{
                             "$ref": "#/definitions/dto.TransactionHistoryPaginationInfo"
                         }
                     ]
+                }
+            }
+        },
+        "dto.TransactionInvoiceCreateSwagger": {
+            "type": "object",
+            "required": [
+                "transaction_uuid"
+            ],
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "invoice_number": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemRequest"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "description": "ServiceSubtotal is accepted for compatibility but calculated by the server.",
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
+                },
+                "transaction_uuid": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.TransactionInvoiceItemRequest": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "discount_amount": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "string"
+                },
+                "service_code": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "unit_price": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.TransactionInvoiceItemResponse": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "discount_amount": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "line_total": {
+                    "type": "integer"
+                },
+                "position": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "string"
+                },
+                "service_code": {
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "unit_price": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.TransactionInvoiceResponse": {
+            "type": "object",
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "invoice_number": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemResponse"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
+                },
+                "transaction_uuid": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.TransactionInvoiceUpdateSwagger": {
+            "type": "object",
+            "properties": {
+                "account_holder": {
+                    "type": "string"
+                },
+                "account_number": {
+                    "type": "string"
+                },
+                "bank_name": {
+                    "type": "string"
+                },
+                "buyer_address": {
+                    "type": "string"
+                },
+                "buyer_name": {
+                    "type": "string"
+                },
+                "buyer_national_id": {
+                    "type": "string"
+                },
+                "buyer_phone": {
+                    "type": "string"
+                },
+                "buyer_postal_code": {
+                    "type": "string"
+                },
+                "charges": {
+                    "type": "integer"
+                },
+                "iban": {
+                    "type": "string"
+                },
+                "invoice_date": {
+                    "type": "string"
+                },
+                "invoice_number": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.TransactionInvoiceItemRequest"
+                    }
+                },
+                "payable_total": {
+                    "type": "integer"
+                },
+                "seller_address": {
+                    "type": "string"
+                },
+                "seller_name": {
+                    "type": "string"
+                },
+                "seller_national_id": {
+                    "type": "string"
+                },
+                "seller_postal_code": {
+                    "type": "string"
+                },
+                "seller_registration_number": {
+                    "type": "string"
+                },
+                "seller_website": {
+                    "type": "string"
+                },
+                "service_subtotal": {
+                    "description": "ServiceSubtotal is accepted for compatibility but calculated by the server.",
+                    "type": "integer"
+                },
+                "tax": {
+                    "type": "integer"
                 }
             }
         },

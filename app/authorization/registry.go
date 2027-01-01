@@ -37,10 +37,23 @@ var RoutePermissionRegistry = []RoutePermission{
 	}, // path prefix covers /deposit-receipts/:uuid/file
 	{"POST", "/api/v1/admin/payments/deposit-receipts/status", PermissionPaymentReceiptReview, "Review deposit receipt"},
 	{"POST", "/api/v1/admin/payments/transactions/invoice", PermissionPaymentInvoiceAttach, "Attach invoice to transaction"},
+	{"DELETE", "/api/v1/admin/payments/transactions", PermissionPaymentInvoiceAttach, "Detach invoice from transaction"},
+	// the html version of the invoice below
+	{"POST", "/api/v1/admin/payments/transaction-invoices", PermissionPaymentInvoiceAttach, "Create transaction invoice"},
+	{"GET", "/api/v1/admin/payments/transaction-invoices", PermissionPaymentInvoiceAttach, "Read transaction invoice"},
+	{"PUT", "/api/v1/admin/payments/transaction-invoices", PermissionPaymentInvoiceAttach, "Update transaction invoice"},
+	{"DELETE", "/api/v1/admin/payments/transaction-invoices", PermissionPaymentInvoiceAttach, "Delete transaction invoice"},
+	{"GET", "/api/v1/admin/payments/invoice-assets", PermissionPaymentInvoiceAttach, "Read private transaction invoice assets"},
 
 	// Customer management
 	{"GET", "/api/v1/admin/customer-management", PermissionUserList, "List customers & shares/discounts"},
 	{"POST", "/api/v1/admin/customer-management/active-status", PermissionUserWrite, "Change customer active status"},
+
+	// Customer line-number assignments (dedicated permission; not inventory write).
+	// The DELETE prefix also covers the single customer path (/:customer_id).
+	{"GET", "/api/v1/admin/line-number-assignments", PermissionLineNumberAssignment, "List customer line-number assignments"},
+	{"POST", "/api/v1/admin/line-number-assignments", PermissionLineNumberAssignment, "Assign customer line numbers"},
+	{"DELETE", "/api/v1/admin/line-number-assignments", PermissionLineNumberAssignment, "Deassign or clear customer line numbers"},
 
 	// Short-links
 	{"POST", "/api/v1/admin/short-links", PermissionShortLinkManage, "Upload/download short-links"},

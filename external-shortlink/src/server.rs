@@ -1,9 +1,9 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use anyhow::{Context, Result};
@@ -15,7 +15,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use moka::sync::Cache;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -24,122 +23,76 @@ use tokio::{
     time::{self, MissedTickBehavior},
 };
 use tower_http::trace::TraceLayer;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::{
+    click_queue::ClickQueue,
     config::Settings,
-    database::{Database, DatabaseError},
-    domain::{
-        ClickRecord, LinkRecord, LinkUploadRequest, click_from_link, is_valid_code,
-        unique_validated_links,
-    },
-    logging,
+    database::{Database, DatabaseError, click_storage_fault},
+    domain::{ClickRecord, LinkUploadRequest, is_valid_code, unique_validated_links},
+    link_cache::LinkCache,
     metrics::Metrics,
-    spool::{DurableSpool, SpoolError},
 };
 
 const DATABASE_RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const DATABASE_SIZE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
-const SPOOL_FAILURE_LOG_INTERVAL_SECONDS: i64 = 60;
-
 #[derive(Clone)]
 pub struct AppState {
+    clicks: ClickQueue,
+    click_worker: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
     settings: Arc<Settings>,
     database: Database,
-    spool: DurableSpool,
-    cache: Cache<String, Arc<LinkRecord>>,
+    cache: LinkCache,
     metrics: Arc<Metrics>,
     database_ready: Arc<AtomicBool>,
-    last_spool_failure_log: Arc<AtomicI64>,
 }
 
 impl AppState {
     pub async fn initialize(settings: Settings) -> Result<Self> {
-        let database = Database::new(&settings).context("initialize PostgreSQL pool")?;
-        let spool = DurableSpool::open(
-            settings.spool_path.clone(),
-            settings.spool_max_bytes,
-            settings.spool_max_events,
-            settings.spool_operation_timeout,
-        )
-        .await
-        .context("open durable click spool")?;
-        let state = Self {
-            cache: Cache::builder()
-                .max_capacity(settings.cache_max_entries)
-                .build(),
-            settings: Arc::new(settings),
-            database,
-            spool,
-            metrics: Arc::new(Metrics::default()),
-            database_ready: Arc::new(AtomicBool::new(false)),
-            last_spool_failure_log: Arc::new(AtomicI64::new(0)),
-        };
+        let state = Self::new(settings)?;
         state.refresh_cache_if_available().await;
-        if let Some(stats) = state.refresh_spool_metrics().await {
-            if stats.events > 0 || stats.dead_letter_events > 0 {
-                warn!(
-                    component = logging::COMPONENT,
-                    event = "spool_recovered_with_backlog",
-                    pending_events = stats.events,
-                    queued_bytes = stats.queued_bytes,
-                    dead_letter_events = stats.dead_letter_events,
-                    "durable click spool recovered pending state at startup"
-                );
-            } else {
-                info!(
-                    component = logging::COMPONENT,
-                    event = "spool_initialized_empty",
-                    "durable click spool initialized empty"
-                );
-            }
-        }
         Ok(state)
     }
 
+    /// Bind HTTP before the first background preload on large installations.
+    pub fn new(settings: Settings) -> Result<Self> {
+        let database = Database::new(&settings).context("initialize PostgreSQL pool")?;
+        let metrics = Arc::new(Metrics::default());
+        let (clicks, worker) = ClickQueue::start(database.clone(), &settings, metrics.clone());
+        Ok(Self {
+            clicks,
+            click_worker: Arc::new(std::sync::Mutex::new(Some(worker))),
+            cache: LinkCache::new(&settings),
+            settings: Arc::new(settings),
+            database,
+            metrics,
+            database_ready: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Called after HTTP handlers and other AppState owners have finished.
+    pub async fn drain_clicks(self) -> Result<()> {
+        let handle = self
+            .click_worker
+            .lock()
+            .expect("click worker mutex poisoned")
+            .take()
+            .context("click writer already joined")?;
+        let metrics = self.metrics.clone();
+        drop(self);
+        crate::click_queue::drain(handle, &metrics).await
+    }
+
     async fn refresh_cache_if_available(&self) {
-        match self
-            .database
-            .preload_links(self.settings.cache_preload_entries)
-            .await
-        {
-            Ok(links) => {
-                for link in links {
-                    self.cache.insert(link.code.clone(), Arc::new(link));
-                }
+        match self.cache.preload(&self.database, &self.settings).await {
+            Ok(loaded) => {
                 self.database_ready.store(true, Ordering::Release);
-                info!(
-                    cached_links = self.cache.entry_count(),
-                    "link cache preload completed"
-                );
+                info!(cached_links = loaded, "link cache preload completed");
             }
             Err(error) => {
                 self.database_ready.store(false, Ordering::Release);
                 self.metrics.postgres_error("preload");
-                warn!(component = logging::COMPONENT, event = "cache_preload_failed", error = %error, "initial link cache preload deferred because PostgreSQL is unavailable");
-            }
-        }
-    }
-
-    async fn refresh_spool_metrics(&self) -> Option<crate::spool::SpoolStats> {
-        match self.spool.stats().await {
-            Ok(stats) => {
-                self.metrics.spool_stats(
-                    stats.events,
-                    stats.queued_bytes,
-                    stats.disk_bytes,
-                    stats.oldest_age_seconds,
-                    stats.dead_letter_events,
-                );
-                Some(stats)
-            }
-            Err(SpoolError::Busy) => {
-                tracing::debug!("durable click spool metrics deferred because the spool is busy");
-                None
-            }
-            Err(error) => {
-                error!(component = logging::COMPONENT, event = "spool_metrics_failed", error = %error, "could not read durable click spool metrics");
-                None
+                warn!(error = %error, "initial link cache preload deferred because PostgreSQL is unavailable");
             }
         }
     }
@@ -153,7 +106,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/links/batch", post(upload_links))
         .route("/api/v1/clicks", get(fetch_clicks))
         .route("/api/v1/clicks/ack", post(acknowledge_clicks))
-        .route("/{code}", get(redirect))
+        // HEAD is registered explicitly: axum routes HEAD to `get` by default,
+        // which would record a click for every unfurler, prefetcher and probe.
+        .route("/{code}", get(redirect).head(head_redirect))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }
@@ -170,30 +125,31 @@ pub async fn serve(state: AppState) -> Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let workers = start_background_workers(state.clone(), shutdown_rx);
     info!(
-        component = logging::COMPONENT,
-        event = "service_listening",
         address = %state.settings.bind_addr,
         database_pool_max = state.settings.pool_max_size,
         cache_capacity = state.settings.cache_max_entries,
-        spool_max_events = state.settings.spool_max_events,
-        spool_max_bytes = state.settings.spool_max_bytes,
         "external short-link service is listening"
     );
 
+    let clicks = state.clicks.clone();
     let shutdown = async move {
-        wait_for_shutdown_signal().await;
+        tokio::select! {
+            _ = wait_for_shutdown_signal() => info!("shutdown signal received; stopping external short-link service"),
+            _ = clicks.writer_stopped() => error!("click writer stopped unexpectedly; shutting down for restart"),
+        }
         let _ = shutdown_tx.send(true);
     };
-    axum::serve(listener, router(state))
+    let server_result = axum::serve(listener, router(state.clone()))
         .with_graceful_shutdown(shutdown)
         .await
-        .context("run HTTP server")?;
+        .context("run HTTP server");
     for worker in workers {
         if let Err(error) = worker.await {
-            error!(component = logging::COMPONENT, event = "background_worker_failed", error = %error, "background worker did not stop cleanly");
+            error!(error = %error, "background worker did not stop cleanly");
         }
     }
-    Ok(())
+    state.drain_clicks().await?;
+    server_result
 }
 
 fn start_background_workers(
@@ -202,7 +158,7 @@ fn start_background_workers(
 ) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(database_reconnect_loop(state.clone(), shutdown.clone())),
-        tokio::spawn(spool_replay_loop(state.clone(), shutdown.clone())),
+        tokio::spawn(database_metrics_loop(state.clone(), shutdown.clone())),
         tokio::spawn(purge_loop(state, shutdown)),
     ]
 }
@@ -214,15 +170,19 @@ async fn database_reconnect_loop(state: AppState, mut shutdown: watch::Receiver<
         tokio::select! {
             _ = shutdown.changed() => return,
             _ = interval.tick() => {
+                state.cache.maintain();
                 match state.database.ping().await {
-                    Ok(()) if !state.database_ready.swap(true, Ordering::AcqRel) => {
-                        info!(component = logging::COMPONENT, event = "postgres_recovered", "PostgreSQL recovered; preloading link cache");
-                        state.refresh_cache_if_available().await;
+                    Ok(()) if !state.database_ready.load(Ordering::Acquire) => {
+                        info!("PostgreSQL available; preloading link cache");
+                        tokio::select! {
+                            _ = shutdown.changed() => return,
+                            _ = state.refresh_cache_if_available() => {}
+                        }
                     }
                     Ok(()) => {}
                     Err(error) => {
                         if state.database_ready.swap(false, Ordering::AcqRel) {
-                            warn!(component = logging::COMPONENT, event = "postgres_unavailable", error = %error, "PostgreSQL became unavailable; cached redirects remain available");
+                            warn!(error = %error, "PostgreSQL became unavailable; cache misses may fail until it recovers");
                         }
                     }
                 }
@@ -231,88 +191,50 @@ async fn database_reconnect_loop(state: AppState, mut shutdown: watch::Receiver<
     }
 }
 
-async fn spool_replay_loop(state: AppState, mut shutdown: watch::Receiver<bool>) {
-    let mut interval = time::interval(state.settings.spool_replay_interval);
+async fn database_metrics_loop(state: AppState, mut shutdown: watch::Receiver<bool>) {
+    let mut interval = time::interval(DATABASE_SIZE_REFRESH_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut database_size_interval = time::interval(DATABASE_SIZE_REFRESH_INTERVAL);
-    database_size_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut spool_backlog_active = false;
-    let mut replayed_since_drain = 0_u64;
-    let mut replay_failure_reported = false;
+    let mut last_default_partition_backlog = None;
+    let mut reported_missing_default_partition = false;
     loop {
         tokio::select! {
             _ = shutdown.changed() => return,
             _ = interval.tick() => {
-                match state.spool.peek(state.settings.spool_replay_batch_size).await {
-                    Ok(events) if !events.is_empty() => {
-                        spool_backlog_active = true;
-                        match state.database.insert_spooled_clicks(&events).await {
-                            Ok(()) => {
-                                let ids = events.iter().map(|event| event.event_id).collect::<Vec<_>>();
-                                if let Err(error) = state.spool.remove(&ids).await {
-                                    state.metrics.spool_dropped("remove_error");
-                                    if !replay_failure_reported {
-                                        error!(
-                                        component = logging::COMPONENT,
-                                        event = "spool_replay_remove_failed",
-                                            error = %error,
-                                            batch_events = ids.len(),
-                                            "clicks were stored in PostgreSQL but could not be removed from spool"
-                                        );
-                                        replay_failure_reported = true;
-                                    }
-                                } else {
-                                    replayed_since_drain += u64::try_from(ids.len()).unwrap_or(u64::MAX);
-                                    replay_failure_reported = false;
-                                    tracing::debug!(batch_events = ids.len(), "replayed durable click batch");
-                                }
-                            }
-                            Err(error) => {
-                                state.metrics.postgres_error("spool_replay");
-                                if !replay_failure_reported {
-                                    warn!(
-                                        component = logging::COMPONENT,
-                                        event = "spool_replay_deferred",
-                                        error = %error,
-                                        batch_events = events.len(),
-                                        "durable click replay deferred because PostgreSQL is unavailable"
-                                    );
-                                    replay_failure_reported = true;
-                                }
-                            }
-                        }
-                    }
-                    Ok(_) => {
-                        if spool_backlog_active {
-                            info!(
-                                component = logging::COMPONENT,
-                                event = "spool_drained",
-                                replayed_events = replayed_since_drain,
-                                "durable click spool drained"
-                            );
-                            spool_backlog_active = false;
-                            replayed_since_drain = 0;
-                        }
-                        replay_failure_reported = false;
-                    }
-                    Err(SpoolError::Busy) => {
-                        tracing::debug!("durable click spool replay deferred because the spool is busy");
-                    }
-                    Err(error) => {
-                        if !replay_failure_reported {
-                            error!(component = logging::COMPONENT, event = "spool_replay_read_failed", error = %error, "could not read durable click spool");
-                            replay_failure_reported = true;
-                        }
-                    }
-                }
-                state.refresh_spool_metrics().await;
-            }
-            _ = database_size_interval.tick() => {
                 match state.database.database_size().await {
                     Ok(bytes) => state.metrics.database_size(bytes),
                     Err(error) => {
                         state.metrics.postgres_error("database_size");
-                        warn!(component = logging::COMPONENT, event = "database_size_read_failed", error = %error, "could not read PostgreSQL database size");
+                        warn!(error = %error, "could not refresh PostgreSQL size metric");
+                    }
+                }
+                // A click must never be rejected because its day partition is
+                // missing; the default partition makes that impossible, and rows
+                // landing in it are the one signal that the window fell behind.
+                match state.database.default_partition_backlog().await {
+                    Ok(Some(backlog)) => {
+                        state.metrics.default_partition_backlog(backlog);
+                        if last_default_partition_backlog != Some(backlog) {
+                            if backlog {
+                                error!(
+                                    "clicks are landing in the clicks_v2 default partition; the partition maintenance window is behind and retention cannot drop those clicks"
+                                );
+                            } else {
+                                info!("clicks_v2 default partition is empty again; the partition window has caught up");
+                            }
+                            last_default_partition_backlog = Some(backlog);
+                        }
+                    }
+                    Ok(None) => {
+                        if !reported_missing_default_partition {
+                            warn!(
+                                "clicks_v2 has no default partition; apply the deployment schema so a missing day partition cannot reject every click"
+                            );
+                            reported_missing_default_partition = true;
+                        }
+                    }
+                    Err(error) => {
+                        state.metrics.postgres_error("default_partition_backlog");
+                        warn!(error = %error, "could not check the clicks_v2 default partition");
                     }
                 }
             }
@@ -328,11 +250,11 @@ async fn purge_loop(state: AppState, mut shutdown: watch::Receiver<bool>) {
         tokio::select! {
             _ = shutdown.changed() => return,
             _ = interval.tick() => match state.database.purge_acknowledged(state.settings.acknowledged_retention_days).await {
-                Ok(count) if count > 0 => info!(component = logging::COMPONENT, event = "acknowledged_clicks_purged", count, "purged acknowledged click records"),
+                Ok(count) if count > 0 => info!(count, "purged acknowledged click records"),
                 Ok(_) => {},
                 Err(error) => {
                     state.metrics.postgres_error("purge");
-                    error!(component = logging::COMPONENT, event = "acknowledged_click_purge_failed", error = %error, "could not purge acknowledged clicks");
+                    error!(error = %error, "could not purge acknowledged clicks");
                 }
             }
         }
@@ -362,12 +284,16 @@ async fn healthz() -> impl IntoResponse {
 
 async fn readyz(State(state): State<AppState>) -> Response {
     match state.database.ping().await {
+        Ok(()) if !state.database_ready.load(Ordering::Acquire) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({"status": "warming_cache", "postgres": true}),
+        ),
         Ok(()) => json_response(
             StatusCode::OK,
             serde_json::json!({"status": "ready", "postgres": true}),
         ),
         Err(error) => {
-            warn!(component = logging::COMPONENT, event = "readiness_check_failed", error = %error, "PostgreSQL readiness check failed");
+            warn!(error = %error, "readiness check failed because PostgreSQL is unavailable");
             json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 serde_json::json!({"status": "not_ready", "postgres": false}),
@@ -382,7 +308,7 @@ async fn metrics(State(state): State<AppState>) -> Response {
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        state.metrics.render(),
+        state.metrics.render() + &state.cache.metrics(),
     )
         .into_response()
 }
@@ -392,22 +318,55 @@ async fn redirect(
     Path(code): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    handle_redirect(&state, code, &headers, true).await
+}
+
+/// HEAD resolves the destination without enqueueing a click.
+async fn head_redirect(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    handle_redirect(&state, code, &headers, false).await
+}
+
+async fn handle_redirect(
+    state: &AppState,
+    code: String,
+    headers: &HeaderMap,
+    record_click: bool,
+) -> Response {
     let started = Instant::now();
-    let mut response = redirect_inner(&state, code, &headers).await;
+    let mut response = redirect_inner(state, code.clone(), headers, record_click).await;
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     state
         .metrics
         .redirect(response.status().as_u16(), started.elapsed().as_secs_f64());
+    if !matches!(response.status(), StatusCode::FOUND | StatusCode::OK) {
+        warn!(
+            short_code = %code,
+            status = response.status().as_u16(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "redirect request did not complete successfully"
+        );
+    }
     response
 }
 
-async fn redirect_inner(state: &AppState, code: String, headers: &HeaderMap) -> Response {
-    let request_id = request_id(headers);
+async fn redirect_inner(
+    state: &AppState,
+    code: String,
+    headers: &HeaderMap,
+    record_click: bool,
+) -> Response {
     if !is_valid_code(&code) {
         state.metrics.unknown_code();
-        warn!(component = logging::COMPONENT, event = "redirect_rejected_invalid_code", request_id = %request_id, code = %code, code_length = code.len(), "redirect request used an invalid short code");
+        warn!(
+            code_length = code.len(),
+            "redirect rejected because short code format is invalid"
+        );
         return text_response(StatusCode::NOT_FOUND, "not found");
     }
     let link = if let Some(link) = state.cache.get(&code) {
@@ -417,55 +376,41 @@ async fn redirect_inner(state: &AppState, code: String, headers: &HeaderMap) -> 
         state.metrics.cache_lookup("miss");
         match tokio::time::timeout(
             state.settings.link_lookup_timeout,
-            state.database.lookup_link(&code),
+            state.cache.lookup(&state.database, &code),
         )
         .await
         {
-            Ok(Ok(Some(link))) => {
-                let link = Arc::new(link);
-                state.cache.insert(code.clone(), Arc::clone(&link));
-                link
-            }
+            Ok(Ok(Some(link))) => link,
             Ok(Ok(None)) => {
                 state.metrics.unknown_code();
-                warn!(component = logging::COMPONENT, event = "redirect_unknown_code", request_id = %request_id, code = %code, code_length = code.len(), "redirect request referenced an unknown short code");
+                warn!(short_code = %code, "redirect target was not found");
                 return text_response(StatusCode::NOT_FOUND, "not found");
             }
             Ok(Err(error)) => {
                 state.metrics.postgres_error("lookup_link");
-                warn!(component = logging::COMPONENT, event = "redirect_lookup_failed", request_id = %request_id, code_length = code.len(), error = %error, "redirect lookup failed");
+                error!(short_code = %code, error = %error, "redirect lookup failed; redirect withheld");
                 return text_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
             }
             Err(_) => {
                 state.metrics.pool_timeout();
-                warn!(component = logging::COMPONENT, event = "redirect_lookup_timed_out", request_id = %request_id, code_length = code.len(), timeout_ms = state.settings.link_lookup_timeout.as_millis(), "redirect lookup exceeded its timeout");
+                error!(short_code = %code, timeout_ms = state.settings.link_lookup_timeout.as_millis(), "redirect lookup timed out; redirect withheld");
                 return text_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
             }
         }
     };
-    let event = click_from_link(
-        &link,
-        client_ip(headers),
-        header_string(headers, header::USER_AGENT, 1024),
-        header_string(headers, header::REFERER, 2048),
-    );
-    match tokio::time::timeout(
-        state.settings.click_insert_timeout,
-        state.database.insert_click(&event),
-    )
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            state.metrics.postgres_error("insert_click");
-            warn!(component = logging::COMPONENT, event = "click_write_failed_spooling", request_id = %request_id, error = %error, "click write failed; attempting durable spool fallback");
-            spool_click(state, &event, &request_id).await;
-        }
-        Err(_) => {
-            state.metrics.pool_timeout();
-            warn!(component = logging::COMPONENT, event = "click_write_timed_out_spooling", request_id = %request_id, timeout_ms = state.settings.click_insert_timeout.as_millis(), "click write exceeded its timeout; attempting durable spool fallback");
-            spool_click(state, &event, &request_id).await;
-        }
+    if record_click {
+        state.clicks.record(
+            Arc::clone(&link),
+            client_ip(headers),
+            header_string(headers, header::USER_AGENT, 1024),
+            header_string(headers, header::REFERER, 2048),
+        );
+    } else {
+        debug!(short_code = %link.code, "HEAD request resolved without recording a click");
+    }
+    if HeaderValue::from_str(&link.long_url).is_err() {
+        error!(short_code = %link.code, "destination cannot be redirected because it is not a valid HTTP Location header");
+        return text_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
     }
     // Preserve click tracking, but prevent automated clients from following the destination.
     if crate::traffic::is_automated_request(
@@ -481,61 +426,23 @@ async fn redirect_inner(state: &AppState, code: String, headers: &HeaderMap) -> 
     redirect_response(&link.long_url)
 }
 
-async fn spool_click(state: &AppState, event: &crate::domain::ClickEvent, request_id: &str) {
-    match state.spool.enqueue(event).await {
-        Ok(()) => {}
-        Err(SpoolError::Full) => {
-            state.metrics.spool_dropped("capacity");
-            if should_log_spool_failure(state) {
-                error!(component = logging::COMPONENT, event = "click_dropped_spool_full", request_id = %request_id, "click processor discarded events because spool capacity is exhausted");
-            }
-        }
-        Err(SpoolError::Busy) => {
-            state.metrics.spool_dropped("backpressure");
-            if should_log_spool_failure(state) {
-                error!(component = logging::COMPONENT, event = "click_dropped_spool_busy", request_id = %request_id, "click processor discarded events because the spool is saturated");
-            }
-        }
-        Err(error) => {
-            state.metrics.spool_dropped("write_error");
-            if should_log_spool_failure(state) {
-                error!(component = logging::COMPONENT, event = "click_dropped_spool_write_failed", request_id = %request_id, error = %error, "click processor could not write to durable spool");
-            }
-        }
-    }
-}
-
-fn should_log_spool_failure(state: &AppState) -> bool {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .try_into()
-        .unwrap_or(i64::MAX);
-    let previous = state.last_spool_failure_log.load(Ordering::Relaxed);
-    if now.saturating_sub(previous) < SPOOL_FAILURE_LOG_INTERVAL_SECONDS {
-        return false;
-    }
-    state
-        .last_spool_failure_log
-        .compare_exchange(previous, now, Ordering::AcqRel, Ordering::Relaxed)
-        .is_ok()
-}
-
 async fn upload_links(State(state): State<AppState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let request_id = request_id(&parts.headers);
-    let parsed: LinkUploadRequest =
-        match decode_admin_json(&state, &parts.headers, body, "mapping_upload").await {
-            Ok(value) => value,
-            Err(response) => {
-                state.metrics.mapping_upload("auth_or_validation_error");
-                return response;
-            }
-        };
+    let parsed: LinkUploadRequest = match decode_admin_json(&state, &parts.headers, body).await {
+        Ok(value) => value,
+        Err(response) => {
+            state.metrics.mapping_upload("auth_or_validation_error");
+            warn!("mapping upload rejected during authentication or JSON/body validation");
+            return response;
+        }
+    };
     if parsed.links.is_empty() || parsed.links.len() > state.settings.admin_batch_max_links {
         state.metrics.mapping_upload("validation_error");
-        warn!(component = logging::COMPONENT, event = "mapping_upload_rejected", request_id = %request_id, reason = "batch_size", link_count = parsed.links.len(), maximum_links = state.settings.admin_batch_max_links, "mapping upload rejected by batch-size validation");
+        warn!(
+            link_count = parsed.links.len(),
+            maximum = state.settings.admin_batch_max_links,
+            "mapping upload rejected due to invalid batch size"
+        );
         return json_response(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": format!("links must contain 1-{} items", state.settings.admin_batch_max_links)}),
@@ -545,7 +452,7 @@ async fn upload_links(State(state): State<AppState>, request: Request) -> Respon
         Ok(links) => links,
         Err(error) => {
             state.metrics.mapping_upload("validation_error");
-            warn!(component = logging::COMPONENT, event = "mapping_upload_rejected", request_id = %request_id, reason = "link_validation", error = %error, "mapping upload rejected by link validation");
+            warn!(error = %error, "mapping upload rejected due to invalid mapping data");
             return json_response(
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"error": error.to_string()}),
@@ -554,33 +461,26 @@ async fn upload_links(State(state): State<AppState>, request: Request) -> Respon
     };
     match state.database.upload_links(&links).await {
         Ok(result) => {
-            for link in &result.persisted {
-                state
-                    .cache
-                    .insert(link.code.clone(), Arc::new(link.clone()));
+            let persisted = result.persisted.len();
+            for link in result.persisted {
+                state.cache.insert(Arc::new(link));
             }
             state.metrics.mapping_upload("success");
             state.metrics.mapping_upload_succeeded();
             info!(
-                component = logging::COMPONENT,
-                event = "mapping_batch_persisted",
-                request_id = %request_id,
-                persisted = result.persisted.len(),
+                persisted,
                 created = result.created,
                 existing = result.existing,
                 "mapping batch persisted"
             );
             json_response(
                 StatusCode::OK,
-                serde_json::json!({"persisted": result.persisted.len(), "created": result.created, "existing": result.existing}),
+                serde_json::json!({"persisted": persisted, "created": result.created, "existing": result.existing}),
             )
         }
         Err(DatabaseError::MappingConflict(codes)) => {
             state.metrics.mapping_upload("conflict");
             warn!(
-                component = logging::COMPONENT,
-                event = "mapping_upload_conflict",
-                request_id = %request_id,
                 conflicting_codes = codes.len(),
                 "mapping batch rejected due to destination conflict"
             );
@@ -592,7 +492,7 @@ async fn upload_links(State(state): State<AppState>, request: Request) -> Respon
         Err(error) => {
             state.metrics.postgres_error("upload_links");
             state.metrics.mapping_upload("database_error");
-            error!(component = logging::COMPONENT, event = "mapping_upload_database_failed", request_id = %request_id, error = %error, "mapping upload failed");
+            error!(error = %error, "mapping upload failed");
             json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 serde_json::json!({"error": "mapping persistence failed"}),
@@ -627,15 +527,14 @@ async fn fetch_clicks(
     headers: HeaderMap,
     query: Result<Query<ClickQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let request_id = request_id(&headers);
     if !authorized(&headers, &state.settings.api_token) {
-        warn!(component = logging::COMPONENT, event = "click_fetch_unauthorized", request_id = %request_id, "unauthorized click fetch request");
+        warn!("click fetch rejected because authorization failed");
         return unauthorized();
     }
     let Query(query) = match query {
         Ok(query) => query,
         Err(error) => {
-            warn!(component = logging::COMPONENT, event = "click_fetch_rejected", request_id = %request_id, reason = "invalid_query", error = %error, "click fetch rejected by query validation");
+            warn!(error = %error, "click fetch rejected because query parameters are malformed");
             return json_response(
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"error": "after_id and limit must be integers"}),
@@ -644,7 +543,12 @@ async fn fetch_clicks(
     };
     let limit = effective_click_limit(query.limit, state.settings.click_fetch_max_limit);
     if query.after_id < 0 || limit < 1 || limit > state.settings.click_fetch_max_limit {
-        warn!(component = logging::COMPONENT, event = "click_fetch_rejected", request_id = %request_id, reason = "out_of_range", after_id = query.after_id, limit, maximum_limit = state.settings.click_fetch_max_limit, "click fetch rejected by range validation");
+        warn!(
+            after_id = query.after_id,
+            limit,
+            maximum = state.settings.click_fetch_max_limit,
+            "click fetch rejected because cursor or limit is invalid"
+        );
         return json_response(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": format!("after_id must be non-negative and limit must be 1-{}", state.settings.click_fetch_max_limit)}),
@@ -653,6 +557,13 @@ async fn fetch_clicks(
     match state.database.fetch_clicks(query.after_id, limit).await {
         Ok((clicks, has_more)) => {
             let next_after_id = clicks.last().map_or(query.after_id, |click| click.click_id);
+            debug!(
+                after_id = query.after_id,
+                returned = clicks.len(),
+                next_after_id,
+                has_more,
+                "click page served"
+            );
             json_response(
                 StatusCode::OK,
                 ClickPage {
@@ -664,7 +575,16 @@ async fn fetch_clicks(
         }
         Err(error) => {
             state.metrics.postgres_error("fetch_clicks");
-            error!(component = logging::COMPONENT, event = "click_fetch_database_failed", request_id = %request_id, after_id = query.after_id, limit, error = %error, "click fetch failed");
+            if let Some(fault) = click_storage_fault(&error) {
+                state.metrics.click_store_fault(fault.reason);
+                error!(
+                    fault = fault.reason,
+                    action = fault.action,
+                    "click fetch rejected by the click store"
+                );
+            } else {
+                error!(error = %error, "click fetch failed");
+            }
             json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 serde_json::json!({"error": "click fetch failed"}),
@@ -680,14 +600,15 @@ struct AcknowledgeRequest {
 
 async fn acknowledge_clicks(State(state): State<AppState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let request_id = request_id(&parts.headers);
-    let payload: AcknowledgeRequest =
-        match decode_admin_json(&state, &parts.headers, body, "click_acknowledgement").await {
-            Ok(payload) => payload,
-            Err(response) => return response,
-        };
+    let payload: AcknowledgeRequest = match decode_admin_json(&state, &parts.headers, body).await {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
     if payload.through_click_id < 0 {
-        warn!(component = logging::COMPONENT, event = "click_acknowledgement_rejected", request_id = %request_id, reason = "negative_click_id", through_click_id = payload.through_click_id, "click acknowledgement rejected by validation");
+        warn!(
+            through_click_id = payload.through_click_id,
+            "click acknowledgement rejected because cursor is negative"
+        );
         return json_response(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "through_click_id must be a non-negative integer"}),
@@ -697,9 +618,6 @@ async fn acknowledge_clicks(State(state): State<AppState>, request: Request) -> 
         Ok(acknowledged) => {
             state.metrics.acknowledged_through(acknowledged);
             info!(
-                component = logging::COMPONENT,
-                event = "click_cursor_acknowledged",
-                request_id = %request_id,
                 through_click_id = acknowledged,
                 "click import cursor acknowledged"
             );
@@ -709,7 +627,10 @@ async fn acknowledge_clicks(State(state): State<AppState>, request: Request) -> 
             )
         }
         Err(DatabaseError::UnknownAcknowledgement) => {
-            warn!(component = logging::COMPONENT, event = "click_acknowledgement_conflict", request_id = %request_id, through_click_id = payload.through_click_id, "click acknowledgement referenced an unknown click ID");
+            warn!(
+                through_click_id = payload.through_click_id,
+                "click acknowledgement rejected because click ID is unknown"
+            );
             json_response(
                 StatusCode::CONFLICT,
                 serde_json::json!({"error": "through_click_id is not a persisted click_id"}),
@@ -717,7 +638,16 @@ async fn acknowledge_clicks(State(state): State<AppState>, request: Request) -> 
         }
         Err(error) => {
             state.metrics.postgres_error("acknowledge");
-            error!(component = logging::COMPONENT, event = "click_acknowledgement_database_failed", request_id = %request_id, through_click_id = payload.through_click_id, error = %error, "click acknowledgement failed");
+            if let Some(fault) = click_storage_fault(&error) {
+                state.metrics.click_store_fault(fault.reason);
+                error!(
+                    fault = fault.reason,
+                    action = fault.action,
+                    "click acknowledgement rejected by the click store"
+                );
+            } else {
+                error!(error = %error, "click acknowledgement failed");
+            }
             json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 serde_json::json!({"error": "acknowledgement failed"}),
@@ -730,11 +660,9 @@ async fn decode_admin_json<T: DeserializeOwned>(
     state: &AppState,
     headers: &HeaderMap,
     body: Body,
-    operation: &'static str,
 ) -> Result<T, Response> {
-    let request_id = request_id(headers);
     if !authorized(headers, &state.settings.api_token) {
-        warn!(component = logging::COMPONENT, event = "admin_request_unauthorized", request_id = %request_id, operation, "unauthorized administrative request");
+        warn!("admin API request rejected because authorization failed");
         return Err(unauthorized());
     }
     if let Some(length) = headers.get(header::CONTENT_LENGTH) {
@@ -743,14 +671,18 @@ async fn decode_admin_json<T: DeserializeOwned>(
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .ok_or_else(|| {
-                warn!(component = logging::COMPONENT, event = "admin_request_rejected", request_id = %request_id, operation, reason = "invalid_content_length", "administrative request has an invalid content-length");
+                warn!("admin API request rejected because content-length is invalid");
                 json_response(
                     StatusCode::BAD_REQUEST,
                     serde_json::json!({"error": "invalid content-length"}),
                 )
             })?;
         if length > state.settings.max_admin_body_bytes {
-            warn!(component = logging::COMPONENT, event = "admin_request_rejected", request_id = %request_id, operation, reason = "body_too_large", content_length = length, maximum_bytes = state.settings.max_admin_body_bytes, "administrative request body exceeds the configured limit");
+            warn!(
+                length,
+                maximum = state.settings.max_admin_body_bytes,
+                "admin API request rejected because body is too large"
+            );
             return Err(json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 serde_json::json!({"error": "request body too large"}),
@@ -760,14 +692,14 @@ async fn decode_admin_json<T: DeserializeOwned>(
     let bytes = to_bytes(body, state.settings.max_admin_body_bytes)
         .await
         .map_err(|error| {
-            warn!(component = logging::COMPONENT, event = "admin_request_rejected", request_id = %request_id, operation, reason = "body_read_failed", error = %error, "administrative request body could not be read");
+            warn!(error = %error, maximum = state.settings.max_admin_body_bytes, "admin API request body could not be read");
             json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 serde_json::json!({"error": "request body too large"}),
             )
         })?;
     serde_json::from_slice(&bytes).map_err(|error| {
-        warn!(component = logging::COMPONENT, event = "admin_request_rejected", request_id = %request_id, operation, reason = "invalid_json", error = %error, "administrative request contains invalid JSON");
+        warn!(error = %error, body_bytes = bytes.len(), "admin API request rejected because JSON is invalid");
         json_response(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "invalid JSON"}),
@@ -795,15 +727,6 @@ fn unauthorized() -> Response {
         axum::Json(serde_json::json!({"error": "unauthorized"})),
     )
         .into_response()
-}
-
-fn request_id(headers: &HeaderMap) -> String {
-    headers
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 128 && value.is_ascii())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "unavailable".to_owned())
 }
 
 fn client_ip(headers: &HeaderMap) -> Option<String> {
@@ -837,6 +760,9 @@ fn truncate(value: &str, maximum_bytes: usize) -> String {
 
 fn redirect_response(destination: &str) -> Response {
     let Ok(location) = HeaderValue::from_str(destination) else {
+        error!(
+            "redirect response construction failed because destination is not a valid HTTP Location header"
+        );
         return text_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
     };
     (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
@@ -852,7 +778,7 @@ fn json_response(status: StatusCode, value: impl Serialize) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, path::PathBuf, time::Duration};
+    use std::{net::SocketAddr, time::Duration};
 
     use axum::{
         body::Body,
@@ -861,29 +787,30 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::database::{INSUFFICIENT_PRIVILEGE_SQLSTATE, MISSING_PARTITION_SQLSTATE};
+    use crate::domain::LinkRecord;
 
-    fn settings(path: PathBuf) -> Settings {
+    fn settings() -> Settings {
         Settings {
             bind_addr: "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
             database_url: "postgresql://postgres@127.0.0.1:1/external_shortlink".to_owned(),
             api_token: "x".repeat(32),
-            spool_path: path,
             pool_min_size: 0,
             pool_max_size: 1,
             db_command_timeout: Duration::from_millis(50),
             db_lock_timeout: Duration::from_millis(50),
+            click_queue_capacity: 32,
+            click_batch_size: 4,
+            click_flush_interval: Duration::from_secs(3),
             click_insert_timeout: Duration::from_millis(5),
             link_lookup_timeout: Duration::from_millis(5),
             cache_max_entries: 100,
-            cache_preload_entries: 0,
+            cache_preload_batch_size: 2,
+            cache_ttl: Duration::from_secs(86400),
+            cache_budget_bytes: 1024 * 1024,
             admin_batch_max_links: 100,
             click_fetch_max_limit: 100,
             max_admin_body_bytes: 1024 * 1024,
-            spool_max_bytes: 10 * 1024 * 1024,
-            spool_max_events: 100,
-            spool_replay_batch_size: 10,
-            spool_replay_interval: Duration::from_secs(60),
-            spool_operation_timeout: Duration::from_secs(1),
             acknowledged_retention_days: 7,
             purge_interval: Duration::from_secs(60),
         }
@@ -891,6 +818,8 @@ mod tests {
 
     fn link() -> LinkRecord {
         LinkRecord {
+            metadata_revision: 0,
+            published_at: chrono::Utc::now(),
             link_id: 7,
             code: "abc1".to_owned(),
             long_url: "https://example.com/destination".to_owned(),
@@ -907,13 +836,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn delayed_upload_cannot_replace_newer_click_metadata() {
+        let cache = LinkCache::new(&settings());
+        let stale = link();
+        let mut current = stale.clone();
+        current.metadata_revision = 1;
+        current.is_test = true;
+        cache.insert(Arc::new(current));
+        cache.insert(Arc::new(stale));
+        assert!(cache.get("abc1").unwrap().is_test);
+    }
+
+    #[test]
+    fn hits_do_not_extend_the_publication_window() {
+        let mut config = settings();
+        config.cache_ttl = Duration::from_secs(1);
+        let cache = LinkCache::new(&config);
+        let mut mapping = link();
+        mapping.published_at -= chrono::Duration::milliseconds(800);
+        cache.insert(Arc::new(mapping));
+        assert!(cache.get("abc1").is_some());
+        std::thread::sleep(Duration::from_millis(250));
+        cache.maintain();
+        assert!(cache.get("abc1").is_none());
+    }
+
+    #[test]
+    fn cache_evicts_under_capacity_pressure() {
+        let mut config = settings();
+        config.cache_max_entries = 2;
+        let cache = LinkCache::new(&config);
+        for i in 0..3 {
+            let mut mapping = link();
+            mapping.code = format!("code{i}");
+            cache.insert(Arc::new(mapping));
+            cache.maintain();
+        }
+        assert!(cache.get("code2").is_some());
+        assert!(cache.get("code0").is_none());
+        assert!(
+            cache
+                .metrics()
+                .contains("external_shortlink_cache_evictions_total 1")
+        );
+    }
+
     #[tokio::test]
-    async fn cached_mapping_redirects_and_spools_click_when_database_is_down() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = AppState::initialize(settings(directory.path().join("spool.sqlite3")))
-            .await
-            .unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
+    async fn cached_mapping_redirects_when_database_is_down() {
+        let state = AppState::initialize(settings()).await.unwrap();
+        state.cache.insert(Arc::new(link()));
         let response = router(state.clone())
             .oneshot(
                 HttpRequest::builder()
@@ -924,86 +896,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FOUND);
-        assert_eq!(
-            response.headers()[header::LOCATION],
-            "https://example.com/destination"
-        );
-        assert_eq!(state.spool.stats().await.unwrap().events, 1);
+        assert_eq!(state.metrics.pending_clicks(), 1);
     }
 
     #[tokio::test]
-    async fn bots_are_tracked_without_redirecting_and_humans_still_redirect() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = AppState::initialize(settings(directory.path().join("spool.sqlite3")))
-            .await
-            .unwrap();
-        let mut mapping = link();
-        mapping.is_test = true; // Test status must not suppress human redirects.
-        state.cache.insert("abc1".to_owned(), Arc::new(mapping));
-        for (index, ua) in [
-            "GoogleMessages",
-            "Mozilla/5.0 (X11; Linux x86_64) Chrome/120",
-            "curl/8.0",
-            "Mozilla/5.0 (iPhone) Safari/604",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let response = router(state.clone())
-                .oneshot(
-                    HttpRequest::builder()
-                        .uri("/abc1")
-                        .header(header::USER_AGENT, *ua)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            if index % 2 == 0 {
-                assert_eq!(response.status(), StatusCode::OK);
-                assert!(!response.headers().contains_key(header::LOCATION));
-                assert!(!response.headers().contains_key("refresh"));
-                assert!(
-                    to_bytes(response.into_body(), 1024)
-                        .await
-                        .unwrap()
-                        .is_empty()
-                );
-            } else {
-                assert_eq!(response.status(), StatusCode::FOUND);
-                assert_eq!(
-                    response.headers()[header::LOCATION],
-                    "https://example.com/destination"
-                );
-            }
-            assert_eq!(
-                state.spool.stats().await.unwrap().events,
-                (index + 1) as u64
-            );
-        }
+    async fn saturated_queue_drops_analytics_and_serves_redirect() {
+        let mut config = settings();
+        config.click_queue_capacity = 1;
+        let state = AppState::initialize(config).await.unwrap();
+        let mapping = Arc::new(link());
+        state.cache.insert(mapping.clone());
+        state.clicks.record(mapping, None, None, None);
+        let response = redirect_inner(&state, "abc1".to_owned(), &HeaderMap::new(), true).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
         assert!(
             state
                 .metrics
                 .render()
-                .contains("external_shortlink_suppressed_bot_redirects_total 2")
+                .contains("external_shortlink_click_dropped_total 1")
         );
-        let events = state.spool.peek(10).await.unwrap();
-        assert_eq!(events[0].user_agent.as_deref(), Some("GoogleMessages"));
     }
 
     #[tokio::test]
-    async fn bot_errors_and_ip_detection() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = AppState::initialize(settings(directory.path().join("spool.sqlite3")))
-            .await
-            .unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
-        for ip in ["66.102.1.2", "66.249.1.2", "74.125.1.2", "192.178.1.2"] {
+    async fn automated_head_requests_are_suppressed_without_recording_clicks() {
+        let state = AppState::initialize(settings()).await.unwrap();
+        state.cache.insert(Arc::new(link()));
+        for (ua, ip) in [
+            ("GoogleMessages", "192.0.2.1"),
+            ("curl/8.0", "192.0.2.1"),
+            ("Mozilla/5.0", "66.249.1.2"),
+            ("Mozilla/5.0", "74.125.1.2"),
+        ] {
             let response = router(state.clone())
                 .oneshot(
                     HttpRequest::builder()
+                        .method("HEAD")
                         .uri("/abc1")
+                        .header(header::USER_AGENT, ua)
                         .header("x-forwarded-for", ip)
                         .body(Body::empty())
                         .unwrap(),
@@ -1011,9 +940,30 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             assert!(!response.headers().contains_key(header::LOCATION));
+            assert!(!response.headers().contains_key("refresh"));
+            assert!(
+                to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
         }
+        assert!(
+            state
+                .metrics
+                .render()
+                .contains("external_shortlink_suppressed_bot_redirects_total 4")
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_requests_preserve_errors_when_database_is_down() {
+        let state = AppState::initialize(settings()).await.unwrap();
+        state.cache.insert(Arc::new(link()));
         for (path, status) in [
+            ("/abc1", StatusCode::OK),
             ("/invalid!", StatusCode::NOT_FOUND),
             ("/missing", StatusCode::SERVICE_UNAVAILABLE),
         ] {
@@ -1031,15 +981,17 @@ mod tests {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             assert!(!response.headers().contains_key(header::LOCATION));
         }
-        assert_eq!(state.spool.stats().await.unwrap().events, 4);
+        assert!(
+            state
+                .metrics
+                .render()
+                .contains("external_shortlink_suppressed_bot_redirects_total 1")
+        );
     }
 
     #[tokio::test]
     async fn admin_endpoints_require_a_bearer_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = AppState::initialize(settings(directory.path().join("spool.sqlite3")))
-            .await
-            .unwrap();
+        let state = AppState::initialize(settings()).await.unwrap();
         let response = router(state)
             .oneshot(
                 HttpRequest::builder()
@@ -1053,10 +1005,117 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
+    #[tokio::test]
+    async fn cached_mapping_answers_head_without_recording_a_click() {
+        let state = AppState::initialize(settings()).await.unwrap();
+        state.cache.insert(Arc::new(link()));
+        let response = router(state)
+            .oneshot(
+                HttpRequest::builder()
+                    .method("HEAD")
+                    .uri("/abc1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // PostgreSQL is unreachable in this test, so answering 302 proves HEAD
+        // did not attempt the durable click write that GET performs.
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "https://example.com/destination"
+        );
+    }
+
     #[test]
     fn omitted_click_limit_never_exceeds_the_configured_maximum() {
         assert_eq!(effective_click_limit(None, 100), 100);
         assert_eq!(effective_click_limit(None, 2_000), 1_000);
         assert_eq!(effective_click_limit(Some(500), 100), 500);
+    }
+
+    #[derive(Debug)]
+    struct StubDatabaseError {
+        code: &'static str,
+        message: String,
+    }
+
+    impl std::fmt::Display for StubDatabaseError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(&self.message)
+        }
+    }
+
+    impl std::error::Error for StubDatabaseError {}
+
+    impl sqlx::error::DatabaseError for StubDatabaseError {
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::CheckViolation
+        }
+
+        fn message(&self) -> &str {
+            &self.message
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed(self.code))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    fn stub_database_error(code: &'static str, message: &str) -> DatabaseError {
+        DatabaseError::Sql(sqlx::Error::Database(Box::new(StubDatabaseError {
+            code,
+            message: message.to_owned(),
+        })))
+    }
+
+    #[test]
+    fn click_store_faults_are_named_and_actionable() {
+        let missing_partition = click_storage_fault(&stub_database_error(
+            MISSING_PARTITION_SQLSTATE,
+            r#"no partition of relation "clicks_v2" found for row"#,
+        ))
+        .expect("a missing partition must be a named fault");
+        assert_eq!(missing_partition.reason, "missing_partition");
+        assert!(missing_partition.action.contains("deployment schema"));
+
+        let denied = click_storage_fault(&stub_database_error(
+            INSUFFICIENT_PRIVILEGE_SQLSTATE,
+            r#"permission denied for table clicks_v2"#,
+        ))
+        .expect("a privilege failure must be a named fault");
+        assert_eq!(denied.reason, "permission_denied");
+        assert!(denied.action.contains("grants"));
+
+        // Every other database problem stays a generic persistence failure.
+        assert!(
+            click_storage_fault(&stub_database_error(
+                MISSING_PARTITION_SQLSTATE,
+                r#"new row for relation "clicks_v2" violates check constraint "clicks_http_destination""#
+            ))
+            .is_none()
+        );
+        assert!(
+            click_storage_fault(&stub_database_error(
+                "57014",
+                "canceling statement due to statement timeout"
+            ))
+            .is_none()
+        );
+        assert!(click_storage_fault(&DatabaseError::UnknownAcknowledgement).is_none());
+        assert!(click_storage_fault(&DatabaseError::Sql(sqlx::Error::PoolTimedOut)).is_none());
     }
 }

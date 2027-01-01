@@ -40,15 +40,15 @@ Source: [smart_targeting_delivery_eligibility.go](smart_targeting_delivery_eligi
 `smartTargetingAllowedColorsForCampaign` derives Smart Targeting audience
 colours from the effective sender rather than trusting a caller-supplied value:
 
-1. It starts with PayamSMS-compatible behavior.
+1. It starts with white/pink behavior.
 2. If the campaign specifies a line number, it loads that line through
    `LineNumberRepository.ByValue`.
-3. A configured Candoo SMS line changes the provider rule to black-only;
-   missing, retired, or non-Candoo lines retain the historical behavior.
+3. The line's `smart_targeting_color_selection` selects black or white/pink;
+   missing lines retain the white/pink fallback, regardless of provider.
 4. `models.SmartTargetingAllowedColors` also considers the campaign platform.
 
 Capacity, Test sampling, and Execution calculations persist allowed colours in
-their input snapshots/hashes. Updating a line number or changing its provider
+their input snapshots/hashes. Updating a line number or changing its color selection
 can therefore make an earlier capacity or preview stale; it is not merely a
 delivery-time preference.
 
@@ -63,7 +63,7 @@ decides when they are required and turns them into campaign commitments.
 | Lifecycle point | Smart Targeting behavior |
 | --- | --- |
 | Create/update | Resolves the targeting method, validates bundle/phase/sample-size rules, and persists ordered selected tags through `CampaignSelectedTagRepository.Replace`. A meaningful input change invalidates the Test preview and supersedes obsolete sampling work. |
-| Capacity and price | Uses `EnsureCurrentSmartTargetingCapacity`; an absent or stale exact capacity produces a typed pending/required result instead of using an estimate. Test price/count derives from the satisfied immutable preview; Execution count is budget-derived and cannot exceed current exact capacity. |
+| Capacity and price | Test price/count derives from the satisfied immutable preview without a separate exact-capacity generation. Other Smart Targeting phases use `EnsureCurrentSmartTargetingCapacity`; an absent or stale exact capacity produces a typed pending/required result. Execution count is budget-derived and cannot exceed current exact capacity. |
 | Test finalization | Requires a current, satisfied preview and frozen intent. Under the campaign and Bundle locks, it calls `CampaignTargetingTestSampleSelectionRepository.ReserveForCampaign`; the exact preview members become an active reservation before money/status publication. |
 | Execution finalization | Requires the caller-named ready calculation. It locks and verifies the calculation and members, compares the allocation fingerprint, releases any Test reservation, reserves the Execution audience, marks the calculation committed, and sets the reservation schema version on the campaign. |
 | Failure/terminal paths | Maps reservation conflicts/staleness to stable business errors and records Execution-finalization telemetry. Cancellation, rejection, expiry, or editable reconfiguration releases/invalidates the relevant reservations rather than leaving audience holds behind. |

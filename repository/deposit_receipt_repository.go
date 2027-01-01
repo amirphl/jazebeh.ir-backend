@@ -9,7 +9,18 @@ import (
 
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// DepositReceiptRepository defines data access for offline deposit receipts.
+type DepositReceiptRepository interface {
+	Save(ctx context.Context, receipt *models.DepositReceipt) error
+	Update(ctx context.Context, receipt *models.DepositReceipt) error
+	ByID(ctx context.Context, id uint) (*models.DepositReceipt, error)
+	ByUUID(ctx context.Context, uuid string) (*models.DepositReceipt, error)
+	List(ctx context.Context, f models.DepositReceiptFilter, limit, offset int, order string) ([]*models.DepositReceipt, error)
+	Count(ctx context.Context, f models.DepositReceiptFilter) (int64, error)
+}
 
 // NewDepositReceiptRepository creates a new repository for deposit receipts.
 func NewDepositReceiptRepository(db *gorm.DB) DepositReceiptRepository {
@@ -20,6 +31,13 @@ type depositReceiptRepository struct {
 	db *gorm.DB
 }
 
+func (r *depositReceiptRepository) getDB(ctx context.Context) *gorm.DB {
+	if tx, ok := ctx.Value(TxContextKey).(*gorm.DB); ok && tx != nil {
+		return tx.WithContext(ctx)
+	}
+	return r.db.WithContext(ctx)
+}
+
 func (r *depositReceiptRepository) Save(ctx context.Context, receipt *models.DepositReceipt) error {
 	if len(receipt.FileData) > 0 {
 		compressed, err := compressData(receipt.FileData)
@@ -28,7 +46,7 @@ func (r *depositReceiptRepository) Save(ctx context.Context, receipt *models.Dep
 		}
 		receipt.FileData = compressed
 	}
-	return r.db.WithContext(ctx).Create(receipt).Error
+	return r.getDB(ctx).Create(receipt).Error
 }
 
 func (r *depositReceiptRepository) Update(ctx context.Context, receipt *models.DepositReceipt) error {
@@ -39,12 +57,12 @@ func (r *depositReceiptRepository) Update(ctx context.Context, receipt *models.D
 		}
 		receipt.FileData = compressed
 	}
-	return r.db.WithContext(ctx).Save(receipt).Error
+	return r.getDB(ctx).Save(receipt).Error
 }
 
 func (r *depositReceiptRepository) ByID(ctx context.Context, id uint) (*models.DepositReceipt, error) {
 	var rec models.DepositReceipt
-	if err := r.db.WithContext(ctx).First(&rec, id).Error; err != nil {
+	if err := r.getDB(ctx).First(&rec, id).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil
 		}
@@ -60,7 +78,11 @@ func (r *depositReceiptRepository) ByID(ctx context.Context, id uint) (*models.D
 
 func (r *depositReceiptRepository) ByUUID(ctx context.Context, uuid string) (*models.DepositReceipt, error) {
 	var rec models.DepositReceipt
-	if err := r.db.WithContext(ctx).Where("uuid = ?", uuid).First(&rec).Error; err != nil {
+	query := r.getDB(ctx).Where("uuid = ?", uuid)
+	if tx, ok := ctx.Value(TxContextKey).(*gorm.DB); ok && tx != nil {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := query.First(&rec).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil
 		}
@@ -80,7 +102,42 @@ func (r *depositReceiptRepository) List(
 	limit, offset int,
 	order string,
 ) ([]*models.DepositReceipt, error) {
-	q := r.db.WithContext(ctx).Model(&models.DepositReceipt{})
+	q := withReceiptTransactionProjection(r.filteredQuery(ctx, f))
+	if order != "" {
+		q = q.Order(order)
+	} else {
+		q = q.Order("id DESC")
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	if offset > 0 {
+		q = q.Offset(offset)
+	}
+	var res []*models.DepositReceipt
+	if err := q.Find(&res).Error; err != nil {
+		return nil, err
+	}
+	for _, rec := range res {
+		if rec != nil && rec.FileData != nil {
+			if decompressed, err := decompressData(rec.FileData); err == nil {
+				rec.FileData = decompressed
+			}
+		}
+	}
+	return res, nil
+}
+
+func (r *depositReceiptRepository) Count(ctx context.Context, f models.DepositReceiptFilter) (int64, error) {
+	var count int64
+	if err := r.filteredQuery(ctx, f).Count(&count).Error; err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *depositReceiptRepository) filteredQuery(ctx context.Context, f models.DepositReceiptFilter) *gorm.DB {
+	q := r.getDB(ctx).Model(&models.DepositReceipt{})
 	if f.CustomerID != nil {
 		q = q.Where("customer_id = ?", *f.CustomerID)
 	}
@@ -107,29 +164,7 @@ func (r *depositReceiptRepository) List(
 	if f.CreatedBefore != nil {
 		q = q.Where("created_at <= ?", *f.CreatedBefore)
 	}
-	if order != "" {
-		q = q.Order(order)
-	} else {
-		q = q.Order("id DESC")
-	}
-	if limit > 0 {
-		q = q.Limit(limit)
-	}
-	if offset > 0 {
-		q = q.Offset(offset)
-	}
-	var res []*models.DepositReceipt
-	if err := q.Find(&res).Error; err != nil {
-		return nil, err
-	}
-	for _, rec := range res {
-		if rec != nil && rec.FileData != nil {
-			if decompressed, err := decompressData(rec.FileData); err == nil {
-				rec.FileData = decompressed
-			}
-		}
-	}
-	return res, nil
+	return q
 }
 
 // ---- compression helpers ----

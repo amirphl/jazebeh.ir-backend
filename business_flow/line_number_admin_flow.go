@@ -3,7 +3,9 @@ package businessflow
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"github.com/amirphl/Yamata-no-Orochi/app/dto"
 	"github.com/amirphl/Yamata-no-Orochi/models"
@@ -17,6 +19,7 @@ import (
 type AdminLineNumberFlow interface {
 	Create(ctx context.Context, req *dto.AdminCreateLineNumberRequest, metadata *ClientMetadata) (*dto.AdminLineNumberDTO, error)
 	ListAll(ctx context.Context, metadata *ClientMetadata) ([]*dto.AdminLineNumberDTO, error)
+	ListRevisions(ctx context.Context, lineUUID string, metadata *ClientMetadata) ([]*dto.AdminLineNumberRevisionDTO, error)
 	UpdateBatch(ctx context.Context, req *dto.AdminUpdateLineNumbersRequest, metadata *ClientMetadata) error
 	UpdatePriceFactor(
 		ctx context.Context,
@@ -24,6 +27,22 @@ type AdminLineNumberFlow interface {
 		metadata *ClientMetadata,
 	) (*dto.AdminLineNumberDTO, error)
 	GetReport(ctx context.Context, metadata *ClientMetadata) ([]*dto.AdminLineNumberReportItem, error)
+}
+
+// ListRevisions lists immutable past snapshots and the current revision.
+func (f *AdminLineNumberFlowImpl) ListRevisions(ctx context.Context, lineUUID string, metadata *ClientMetadata) ([]*dto.AdminLineNumberRevisionDTO, error) {
+	rows, err := f.lineRepo.ListRevisions(ctx, lineUUID)
+	if err != nil {
+		return nil, NewBusinessError("LINE_NUMBER_HISTORY_FAILED", "Failed to list line number revisions", err)
+	}
+	if rows == nil {
+		return nil, NewBusinessError("LINE_NUMBER_NOT_FOUND", "Line number not found", ErrLineNumberNotFound)
+	}
+	result := make([]*dto.AdminLineNumberRevisionDTO, 0, len(rows))
+	for _, r := range rows {
+		result = append(result, &dto.AdminLineNumberRevisionDTO{UUID: lineUUID, Revision: r.Revision, Name: r.Name, LineNumber: r.LineNumber, Provider: string(r.Provider), UsageType: string(r.UsageType), SmartTargetingColorSelection: string(r.SmartTargetingColorSelection), PriceFactor: r.PriceFactor, Priority: r.Priority, IsActive: r.IsActive, CreatedAt: r.CreatedAt.Format(time.RFC3339Nano), UpdatedAt: r.UpdatedAt.Format(time.RFC3339Nano)})
+	}
+	return result, nil
 }
 
 type AdminLineNumberFlowImpl struct {
@@ -70,6 +89,21 @@ func (f *AdminLineNumberFlowImpl) Create(
 	if !models.IsValidSMSProvider(provider) {
 		return nil, NewBusinessError("LINE_NUMBER_PROVIDER_INVALID", "Line number provider is invalid", ErrLineNumberNotFound)
 	}
+	selection := models.SmartTargetingColorWhiteThenPink
+	if req.SmartTargetingColorSelection != nil {
+		selection = models.SmartTargetingColorSelection(*req.SmartTargetingColorSelection)
+		if !models.IsValidSmartTargetingColorSelection(selection) {
+			return nil, NewBusinessError("LINE_NUMBER_COLOR_SELECTION_INVALID", "Smart targeting color selection is invalid", ErrLineNumberNotFound)
+		}
+	}
+	var requestedUsageType *models.LineNumberUsageType
+	if req.UsageType != nil {
+		usageType := models.LineNumberUsageType(strings.TrimSpace(*req.UsageType))
+		if !models.IsValidLineNumberUsageType(usageType) {
+			return nil, NewBusinessError("LINE_NUMBER_USAGE_TYPE_INVALID", "Line number usage type is invalid", ErrLineNumberUsageTypeInvalid)
+		}
+		requestedUsageType = &usageType
+	}
 
 	// Uniqueness check
 	existing, err := f.lineRepo.ByValue(ctx, value)
@@ -77,14 +111,15 @@ func (f *AdminLineNumberFlowImpl) Create(
 		return nil, err
 	}
 	if existing != nil {
-		existing.Name = req.Name
-		existing.Provider = provider
-		existing.PriceFactor = req.PriceFactor
-		existing.Priority = req.Priority
-		existing.IsActive = req.IsActive
-		existing.UpdatedAt = utils.UTCNow()
+		patch := &models.LineNumber{ID: existing.ID, Name: req.Name, Provider: provider, PriceFactor: req.PriceFactor, Priority: req.Priority, IsActive: req.IsActive}
+		if requestedUsageType != nil {
+			patch.UsageType = *requestedUsageType
+		}
+		if req.SmartTargetingColorSelection != nil {
+			patch.SmartTargetingColorSelection = selection
+		}
 
-		if err := f.lineRepo.Update(ctx, existing); err != nil {
+		if err := f.lineRepo.Update(ctx, patch); err != nil {
 			logAdminAction(
 				ctx,
 				f.auditRepo,
@@ -101,7 +136,7 @@ func (f *AdminLineNumberFlowImpl) Create(
 			return nil, err
 		}
 
-		resp := ToLineNumberDTO(*existing)
+		resp := ToLineNumberDTO(*patch)
 		logAdminAction(
 			ctx,
 			f.auditRepo,
@@ -118,21 +153,32 @@ func (f *AdminLineNumberFlowImpl) Create(
 		return &resp, nil
 	}
 
+	usageType := models.DefaultLineNumberUsageType(provider)
+	if requestedUsageType != nil {
+		usageType = *requestedUsageType
+	}
+
 	// Build entity
 	ln := models.LineNumber{
-		UUID:        uuid.New(),
-		Name:        req.Name,
-		LineNumber:  value,
-		Provider:    provider,
-		PriceFactor: req.PriceFactor,
-		Priority:    req.Priority,
-		IsActive:    req.IsActive,
-		CreatedAt:   utils.UTCNow(),
-		UpdatedAt:   utils.UTCNow(),
+		UUID:                         uuid.New(),
+		Name:                         req.Name,
+		LineNumber:                   value,
+		Provider:                     provider,
+		UsageType:                    usageType,
+		SmartTargetingColorSelection: selection,
+		PriceFactor:                  req.PriceFactor,
+		Priority:                     req.Priority,
+		IsActive:                     req.IsActive,
+		CreatedAt:                    utils.UTCNow(),
+		UpdatedAt:                    utils.UTCNow(),
 	}
 
 	// Save
 	if err := f.lineRepo.Save(ctx, &ln); err != nil {
+		if errors.Is(err, repository.ErrLineNumberAlreadyExists) {
+			// Another request created this value after the initial lookup.
+			return f.Create(ctx, req, metadata)
+		}
 		logAdminAction(ctx, f.auditRepo, models.AuditActionAdminLineNumberCreate, "Admin create line number", false, nil, map[string]any{
 			"line_number": value,
 		}, err)
@@ -185,6 +231,20 @@ func (f *AdminLineNumberFlowImpl) UpdateBatch(ctx context.Context, req *dto.Admi
 				return NewBusinessError("LINE_NUMBER_PROVIDER_INVALID", "Line number provider is invalid", ErrLineNumberNotFound)
 			}
 			line.Provider = provider
+		}
+		if item.UsageType != nil {
+			usageType := models.LineNumberUsageType(strings.TrimSpace(*item.UsageType))
+			if !models.IsValidLineNumberUsageType(usageType) {
+				return NewBusinessError("LINE_NUMBER_USAGE_TYPE_INVALID", "Line number usage type is invalid", ErrLineNumberUsageTypeInvalid)
+			}
+			line.UsageType = usageType
+		}
+		if item.SmartTargetingColorSelection != nil {
+			selection := models.SmartTargetingColorSelection(*item.SmartTargetingColorSelection)
+			if !models.IsValidSmartTargetingColorSelection(selection) {
+				return NewBusinessError("LINE_NUMBER_COLOR_SELECTION_INVALID", "Smart targeting color selection is invalid", ErrLineNumberNotFound)
+			}
+			line.SmartTargetingColorSelection = selection
 		}
 		updates = append(updates, line)
 	}
@@ -239,9 +299,9 @@ func (f *AdminLineNumberFlowImpl) UpdatePriceFactor(
 		return nil, NewBusinessError("LINE_NUMBER_NOT_FOUND", "Line number not found", ErrLineNumberNotFound)
 	}
 
-	existing.PriceFactor = req.PriceFactor
-	existing.UpdatedAt = utils.UTCNow()
-	if err := f.lineRepo.Update(ctx, existing); err != nil {
+	patch := &models.LineNumber{ID: existing.ID, PriceFactor: req.PriceFactor}
+
+	if err := f.lineRepo.Update(ctx, patch); err != nil {
 		logAdminAction(
 			ctx,
 			f.auditRepo,
@@ -258,7 +318,7 @@ func (f *AdminLineNumberFlowImpl) UpdatePriceFactor(
 		return nil, NewBusinessError("LINE_NUMBER_UPDATE_FAILED", "Failed to update line number price factor", err)
 	}
 
-	resp := ToLineNumberDTO(*existing)
+	resp := ToLineNumberDTO(*patch)
 	logAdminAction(
 		ctx,
 		f.auditRepo,

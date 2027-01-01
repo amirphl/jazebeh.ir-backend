@@ -1,6 +1,6 @@
 [Unit]
 Description=External short-link redirect service
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -17,7 +17,7 @@ SyslogIdentifier=external-shortlink
 ExecStart=/opt/external-shortlink/bin/external-shortlink
 Restart=on-failure
 RestartSec=2s
-TimeoutStopSec=30s
+TimeoutStopSec=5min
 KillSignal=SIGTERM
 LimitNOFILE=65536
 
@@ -38,8 +38,8 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 ReadWritePaths=/var/lib/external-shortlink
 UMask=0027
-MemoryHigh=768M
-MemoryMax=1G
+MemoryHigh=2560M
+MemoryMax=3G
 TasksMax=256
 CPUWeight=200
 

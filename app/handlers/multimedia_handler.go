@@ -29,14 +29,7 @@ func NewMultimediaHandler(flow businessflow.MultimediaFlow) *MultimediaHandler {
 }
 
 func (h *MultimediaHandler) ErrorResponse(c fiber.Ctx, statusCode int, message, errorCode string, details any) error {
-	return c.Status(statusCode).JSON(dto.APIResponse{
-		Success: false,
-		Message: message,
-		Error: dto.ErrorDetail{
-			Code:    errorCode,
-			Details: details,
-		},
-	})
+	return errorResponse(c, statusCode, message, errorCode, details)
 }
 
 func (h *MultimediaHandler) SuccessResponse(c fiber.Ctx, statusCode int, message string, data any) error {
@@ -159,7 +152,7 @@ func (h *MultimediaHandler) Download(c fiber.Ctx) error {
 	if contentType != "" {
 		c.Set("Content-Type", contentType)
 	}
-	c.Set("Content-Disposition", "attachment; filename="+filename)
+	c.Set("Content-Disposition", attachmentContentDisposition(filename))
 	return c.Send(data)
 }
 

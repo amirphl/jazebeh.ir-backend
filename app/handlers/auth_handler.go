@@ -32,14 +32,7 @@ type AuthHandler struct {
 }
 
 func (h *AuthHandler) ErrorResponse(c fiber.Ctx, statusCode int, message, errorCode string, details any) error {
-	return c.Status(statusCode).JSON(dto.APIResponse{
-		Success: false,
-		Message: message,
-		Error: dto.ErrorDetail{
-			Code:    errorCode,
-			Details: details,
-		},
-	})
+	return errorResponse(c, statusCode, message, errorCode, details)
 }
 
 func (h *AuthHandler) SuccessResponse(c fiber.Ctx, statusCode int, message string, data any) error {
@@ -161,9 +154,7 @@ func (h *AuthHandler) Signup(c fiber.Ctx) error {
 // @Accept json
 // @Produce json
 // @Param request body dto.OTPVerificationRequest true "OTP verification data"
-// @Success 200 {object}
-// dto.APIResponse{data=object{access_token=string,refresh_token=string,token_type=string,expires_in=int,customer=dto.AuthCustomerDTO}} "OTP
-// verified successfully"
+// @Success 200 {object} dto.APIResponse{data=dto.CustomerTokenResponse} "OTP verified successfully"
 // @Failure 400 {object} dto.APIResponse "Invalid OTP or request"
 // @Failure 404 {object} dto.APIResponse "User not found"
 // @Failure 500 {object} dto.APIResponse "Internal server error"
@@ -301,9 +292,7 @@ func (h *AuthHandler) ResendOTP(c fiber.Ctx) error {
 // @Accept json
 // @Produce json
 // @Param request body dto.LoginRequest true "Login credentials"
-// @Success 200 {object}
-// dto.APIResponse{data=object{access_token=string,refresh_token=string,token_type=string,expires_in=int,customer=dto.AuthCustomerDTO}}
-// "Login successful with tokens"
+// @Success 200 {object} dto.APIResponse{data=dto.CustomerTokenResponse} "Login successful with tokens"
 // @Failure 400 {object} dto.APIResponse "Invalid credentials"
 // @Failure 401 {object} dto.APIResponse "Authentication failed"
 // @Failure 500 {object} dto.APIResponse "Internal server error"
@@ -481,9 +470,7 @@ func (h *AuthHandler) ForgotPassword(c fiber.Ctx) error {
 // @Accept json
 // @Produce json
 // @Param request body dto.ResetPasswordRequest true "Password reset data"
-// @Success 200 {object}
-// dto.APIResponse{data=object{access_token=string,refresh_token=string,token_type=string,expires_in=int,customer=dto.AuthCustomerDTO,password_changed_at=string}}
-// "Password reset successful with tokens"
+// @Success 200 {object} dto.APIResponse{data=dto.PasswordResetTokenResponse} "Password reset successful with tokens"
 // @Failure 400 {object} dto.APIResponse "Invalid request or OTP"
 // @Failure 404 {object} dto.APIResponse "User not found"
 // @Failure 500 {object} dto.APIResponse "Internal server error"

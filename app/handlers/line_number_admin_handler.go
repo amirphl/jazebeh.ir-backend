@@ -12,15 +12,45 @@ import (
 	"github.com/amirphl/Yamata-no-Orochi/utils"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 )
 
 // LineNumberAdminHandlerInterface defines handler methods for admin line number operations
 type LineNumberAdminHandlerInterface interface {
 	CreateLineNumber(c fiber.Ctx) error
 	ListLineNumbers(c fiber.Ctx) error
+	ListLineNumberRevisions(c fiber.Ctx) error
 	UpdateLineNumbersBatch(c fiber.Ctx) error
 	UpdateLineNumberPriceFactor(c fiber.Ctx) error
 	GetLineNumbersReport(c fiber.Ctx) error
+}
+
+// ListLineNumberRevisions returns all revisions of one line, newest first.
+// @Summary List line number revisions (Admin)
+// @Tags Admin Line Numbers
+// @Produce json
+// @Param uuid path string true "Line number UUID" format(uuid)
+// @Success 200 {object} dto.APIResponse{data=[]dto.AdminLineNumberRevisionDTO}
+// @Failure 400 {object} dto.APIResponse "Invalid UUID"
+// @Failure 404 {object} dto.APIResponse "Line number not found"
+// @Failure 500 {object} dto.APIResponse "History retrieval failed"
+// @Router /api/v1/admin/line-numbers/{uuid}/revisions [get]
+func (h *LineNumberAdminHandler) ListLineNumberRevisions(c fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("uuid"))
+	if err != nil {
+		return h.ErrorResponse(c, fiber.StatusBadRequest, "Invalid line number UUID", "INVALID_UUID", nil)
+	}
+	ctx, cancel := h.createRequestContextWithTimeout(c, "/api/v1/admin/line-numbers/:uuid/revisions", 30*time.Second)
+	defer cancel()
+	rows, err := h.flow.ListRevisions(ctx, id.String(), businessflow.NewClientMetadata(c.IP(), c.Get("User-Agent")))
+	if businessflow.IsLineNumberNotFound(err) {
+		return h.ErrorResponse(c, fiber.StatusNotFound, "Line number not found", "LINE_NUMBER_NOT_FOUND", nil)
+	}
+	if err != nil {
+		log.Println("List line number revisions failed:", err)
+		return h.ErrorResponse(c, fiber.StatusInternalServerError, "Failed to list line number revisions", "LINE_NUMBER_HISTORY_FAILED", nil)
+	}
+	return h.SuccessResponse(c, fiber.StatusOK, "Line number revisions retrieved", rows)
 }
 
 // LineNumberAdminHandler implements admin line number endpoints
@@ -37,7 +67,7 @@ func NewLineNumberAdminHandler(flow businessflow.AdminLineNumberFlow) LineNumber
 }
 
 func (h *LineNumberAdminHandler) ErrorResponse(c fiber.Ctx, status int, message, code string, details any) error {
-	return c.Status(status).JSON(dto.APIResponse{Success: false, Message: message, Error: dto.ErrorDetail{Code: code, Details: details}})
+	return errorResponse(c, status, message, code, details)
 }
 
 func (h *LineNumberAdminHandler) SuccessResponse(c fiber.Ctx, status int, message string, data any) error {
@@ -46,8 +76,9 @@ func (h *LineNumberAdminHandler) SuccessResponse(c fiber.Ctx, status int, messag
 
 // CreateLineNumber creates a new line number or updates an existing one (admin only)
 // @Summary Create Line Number (Admin)
-// @Description Create a line number with name (optional), unique value, price factor, priority (optional), and is_active (optional). If the
-// line number already exists, its mutable fields are updated.
+// @Description Create a line number or update an existing line's mutable fields.
+// @Description usage_type is advertising or own_users; new lines default to own_users for candoo and persiafava and advertising for other providers, and existing lines preserve it when omitted.
+// @Description smart_targeting_color_selection is black or white-then-pink; it defaults to white-then-pink for new lines and is preserved on existing lines when omitted. For persiafava it also applies to standard Bundle SMS selection.
 // @Tags Admin Line Numbers
 // @Accept json
 // @Produce json
@@ -78,6 +109,9 @@ func (h *LineNumberAdminHandler) CreateLineNumber(c fiber.Ctx) error {
 		}
 		if businessflow.IsPriceFactorInvalid(err) {
 			return h.ErrorResponse(c, fiber.StatusBadRequest, "Price factor must be greater than zero", "PRICE_FACTOR_INVALID", nil)
+		}
+		if businessflow.IsLineNumberUsageTypeInvalid(err) {
+			return h.ErrorResponse(c, fiber.StatusBadRequest, "Usage type is invalid", "LINE_NUMBER_USAGE_TYPE_INVALID", nil)
 		}
 		log.Println("Create line number failed:", err)
 		return h.ErrorResponse(c, fiber.StatusInternalServerError, "Create or update line number failed", "LINE_NUMBER_CREATE_FAILED", nil)
@@ -140,6 +174,9 @@ func (h *LineNumberAdminHandler) UpdateLineNumbersBatch(c fiber.Ctx) error {
 		}
 		if businessflow.IsLineNumberAlreadyExists(err) {
 			return h.ErrorResponse(c, fiber.StatusBadRequest, "Line number already exists", "LINE_NUMBER_ALREADY_EXISTS", nil)
+		}
+		if businessflow.IsLineNumberUsageTypeInvalid(err) {
+			return h.ErrorResponse(c, fiber.StatusBadRequest, "Usage type is invalid", "LINE_NUMBER_USAGE_TYPE_INVALID", nil)
 		}
 		log.Println("Batch update line numbers failed:", err)
 		return h.ErrorResponse(c, fiber.StatusInternalServerError, "Batch update failed", "LINE_NUMBER_BATCH_UPDATE_FAILED", nil)

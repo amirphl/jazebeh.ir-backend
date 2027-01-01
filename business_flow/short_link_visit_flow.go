@@ -2,9 +2,11 @@ package businessflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/amirphl/Yamata-no-Orochi/models"
 	"github.com/amirphl/Yamata-no-Orochi/repository"
+	"github.com/amirphl/Yamata-no-Orochi/utils"
 )
 
 // ShortLinkVisitFlow resolves a short link and tracks a click
@@ -16,12 +18,16 @@ type ShortLinkVisitFlow interface {
 }
 
 type ShortLinkVisitFlowImpl struct {
-	repo      repository.ShortLinkRepository
-	clickRepo repository.ShortLinkClickRepository
+	repo        repository.ShortLinkRepository
+	clickBuffer interface {
+		Enqueue(*models.ShortLinkClick) bool
+	}
 }
 
-func NewShortLinkVisitFlow(repo repository.ShortLinkRepository, clickRepo repository.ShortLinkClickRepository) ShortLinkVisitFlow {
-	return &ShortLinkVisitFlowImpl{repo: repo, clickRepo: clickRepo}
+func NewShortLinkVisitFlow(repo repository.ShortLinkRepository, clickBuffer interface {
+	Enqueue(*models.ShortLinkClick) bool
+}) ShortLinkVisitFlow {
+	return &ShortLinkVisitFlowImpl{repo: repo, clickBuffer: clickBuffer}
 }
 
 func (f *ShortLinkVisitFlowImpl) Visit(ctx context.Context, uid string, userAgent *string, ip *string) (string, error) {
@@ -37,8 +43,7 @@ func (f *ShortLinkVisitFlowImpl) Visit(ctx context.Context, uid string, userAgen
 	shortLink := row.ShortLink
 	shortLinkCreatedAt := row.CreatedAt
 	shortLinkUpdatedAt := row.UpdatedAt
-	// Insert click row
-	if err := f.clickRepo.Save(ctx, &models.ShortLinkClick{
+	click := &models.ShortLinkClick{
 		ShortLinkID:        row.ID,
 		UID:                &row.UID,
 		CampaignID:         row.CampaignID,
@@ -53,8 +58,20 @@ func (f *ShortLinkVisitFlowImpl) Visit(ctx context.Context, uid string, userAgen
 		ShortLinkUpdatedAt: &shortLinkUpdatedAt,
 		UserAgent:          userAgent,
 		IP:                 ip,
-	}); err != nil {
-		return "", NewBusinessError("SHORT_LINK_TRACK_FAILED", "Failed to track short link click", err)
+		CreatedAt:          time.Now().UTC(),
+	}
+	if f.clickBuffer == nil {
+		utils.LogShortLinkEvent("error", "short_link_click_tracking_unavailable", map[string]any{
+			"request_id":    stringFromCtx(ctx, utils.RequestIDKey),
+			"uid":           row.UID,
+			"short_link_id": row.ID,
+		})
+	} else if !f.clickBuffer.Enqueue(click) {
+		utils.LogShortLinkEvent("error", "short_link_click_enqueue_failed", map[string]any{
+			"request_id":    stringFromCtx(ctx, utils.RequestIDKey),
+			"uid":           row.UID,
+			"short_link_id": row.ID,
+		})
 	}
 	return row.LongLink, nil
 }

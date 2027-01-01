@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -19,6 +21,7 @@ import (
 
 // PaymentAdminFlow handles admin-only payment business logic.
 type PaymentAdminFlow interface {
+	DetachInvoiceFromTransaction(ctx context.Context, transactionUUID uuid.UUID, adminID uint, metadata *ClientMetadata) (*dto.AdminDetachInvoiceResponse, error)
 	AdminChargeWallet(
 		ctx context.Context,
 		req *dto.AdminChargeWalletRequest,
@@ -65,6 +68,7 @@ func NewPaymentAdminFlow(
 	auditRepo repository.AuditLogRepository,
 	balanceSnapshotRepo repository.BalanceSnapshotRepository,
 	transactionRepo repository.TransactionRepository,
+	transactionInvoiceRepo repository.TransactionInvoiceRepository,
 	agencyDiscountRepo repository.AgencyDiscountRepository,
 	depositReceiptRepo repository.DepositReceiptRepository,
 	multimediaRepo repository.MultimediaAssetRepository,
@@ -74,19 +78,20 @@ func NewPaymentAdminFlow(
 	deploymentCfg config.DeploymentConfig,
 ) PaymentAdminFlow {
 	return &PaymentFlowImpl{
-		paymentRequestRepo:  paymentRequestRepo,
-		walletRepo:          walletRepo,
-		customerRepo:        customerRepo,
-		auditRepo:           auditRepo,
-		balanceSnapshotRepo: balanceSnapshotRepo,
-		transactionRepo:     transactionRepo,
-		agencyDiscountRepo:  agencyDiscountRepo,
-		depositReceiptRepo:  depositReceiptRepo,
-		multimediaRepo:      multimediaRepo,
-		db:                  db,
-		atipayCfg:           atipayCfg,
-		sysCfg:              sysCfg,
-		deploymentCfg:       deploymentCfg,
+		paymentRequestRepo:     paymentRequestRepo,
+		walletRepo:             walletRepo,
+		customerRepo:           customerRepo,
+		auditRepo:              auditRepo,
+		balanceSnapshotRepo:    balanceSnapshotRepo,
+		transactionRepo:        transactionRepo,
+		transactionInvoiceRepo: transactionInvoiceRepo,
+		agencyDiscountRepo:     agencyDiscountRepo,
+		depositReceiptRepo:     depositReceiptRepo,
+		multimediaRepo:         multimediaRepo,
+		db:                     db,
+		atipayCfg:              atipayCfg,
+		sysCfg:                 sysCfg,
+		deploymentCfg:          deploymentCfg,
 	}
 }
 
@@ -126,8 +131,7 @@ func (p *PaymentFlowImpl) AdminChargeWallet(
 	err := repository.WithTransaction(ctx, p.db, func(txCtx context.Context) error {
 		var err error
 
-		lockName := "charge_wallet_by_admin:" + idempotencyKey
-		if err := p.db.WithContext(txCtx).Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockName).Error; err != nil {
+		if err := p.paymentRequestRepo.LockAdminChargeKey(txCtx, idempotencyKey); err != nil {
 			return err
 		}
 
@@ -227,7 +231,7 @@ func (p *PaymentFlowImpl) AdminChargeWallet(
 			return err
 		}
 
-		if err := p.updateBalances(txCtx, paymentRequest, callbackReq); err != nil {
+		if err := p.updateBalances(txCtx, paymentRequest, callbackReq, nil); err != nil {
 			return err
 		}
 
@@ -457,6 +461,24 @@ func (p *PaymentFlowImpl) AdminPreviewWalletChargeImpact(
 	return resp, nil
 }
 
+func adminReceiptPagination(total int64, limit, offset int) *dto.ReceiptPagination {
+	page := &dto.ReceiptPagination{Total: total, Limit: limit, Offset: &offset}
+	if limit <= 0 {
+		return page
+	}
+	if offset%limit == 0 && offset/limit < math.MaxInt {
+		page.Page = offset/limit + 1
+	}
+	if total > 0 {
+		page.TotalPages = int(1 + (total-1)/int64(limit))
+	}
+	if total-int64(offset) > int64(limit) && offset <= math.MaxInt-limit {
+		next := offset + limit
+		page.NextOffset = &next
+	}
+	return page
+}
+
 // AdminListDepositReceipts lists receipts with optional filters.
 func (p *PaymentFlowImpl) AdminListDepositReceipts(
 	ctx context.Context,
@@ -464,6 +486,10 @@ func (p *PaymentFlowImpl) AdminListDepositReceipts(
 	limit, offset int,
 	order string,
 ) (*dto.ListDepositReceiptsResponse, error) {
+	total, err := p.depositReceiptRepo.Count(ctx, f)
+	if err != nil {
+		return nil, NewBusinessError("ADMIN_LIST_DEPOSIT_RECEIPTS_FAILED", "Failed to count deposit receipts", err)
+	}
 	items, err := p.depositReceiptRepo.List(ctx, f, limit, offset, order)
 	if err != nil {
 		return nil, NewBusinessError("ADMIN_LIST_DEPOSIT_RECEIPTS_FAILED", "Failed to list deposit receipts", err)
@@ -496,25 +522,32 @@ func (p *PaymentFlowImpl) AdminListDepositReceipts(
 		}
 	}
 
-	resp := &dto.ListDepositReceiptsResponse{Items: make([]dto.DepositReceiptItem, 0, len(items))}
+	resp := &dto.ListDepositReceiptsResponse{
+		Items:      make([]dto.DepositReceiptItem, 0, len(items)),
+		Pagination: adminReceiptPagination(total, limit, offset),
+	}
 	for _, r := range items {
 		preview, previewType := buildReceiptPreview(r.FileData, r.ContentType)
 		resp.Items = append(resp.Items, dto.DepositReceiptItem{
-			UUID:             r.UUID.String(),
-			CustomerID:       r.CustomerID,
-			CustomerFullName: customerNamesByID[r.CustomerID],
-			Amount:           r.Amount,
-			Currency:         r.Currency,
-			Status:           string(r.Status),
-			StatusReason:     r.StatusReason,
-			RejectionNote:    r.RejectionNote,
-			Lang:             r.Lang,
-			FileName:         r.FileName,
-			ContentType:      r.ContentType,
-			FileSize:         r.FileSize,
-			PreviewBase64:    preview,
-			PreviewType:      previewType,
-			CreatedAt:        r.CreatedAt,
+			UUID:                 r.UUID.String(),
+			TransactionUUID:      r.TransactionUUID,
+			TransactionInvoiceID: r.TransactionInvoiceID,
+			CustomerInvoiceUUID:  r.CustomerInvoiceUUID,
+			CustomerID:           r.CustomerID,
+			CustomerFullName:     customerNamesByID[r.CustomerID],
+			Amount:               r.Amount,
+			Note:                 r.Note,
+			Currency:             r.Currency,
+			Status:               string(r.Status),
+			StatusReason:         r.StatusReason,
+			RejectionNote:        r.RejectionNote,
+			Lang:                 r.Lang,
+			FileName:             r.FileName,
+			ContentType:          r.ContentType,
+			FileSize:             r.FileSize,
+			PreviewBase64:        preview,
+			PreviewType:          previewType,
+			CreatedAt:            r.CreatedAt,
 		})
 	}
 	logAdminAction(
@@ -687,6 +720,16 @@ func (p *PaymentFlowImpl) AddInvoiceToTransaction(
 		if trx == nil {
 			return ErrTransactionNotFound
 		}
+		if err := repository.LockTransactionForUpdate(txCtx, trx.ID); err != nil {
+			return err
+		}
+		trx, err = p.transactionRepo.ByID(txCtx, trx.ID)
+		if err != nil {
+			return err
+		}
+		if trx == nil {
+			return ErrTransactionNotFound
+		}
 
 		meta := map[string]any{}
 		if len(trx.Metadata) > 0 {
@@ -700,6 +743,9 @@ func (p *PaymentFlowImpl) AddInvoiceToTransaction(
 		}
 		if meta["operation"] != "increase_customer_free_plus_credit" {
 			return ErrTransactionNotFound
+		}
+		if err := ensureNoTransactionInvoice(txCtx, p.transactionInvoiceRepo, trx.ID); err != nil {
+			return err
 		}
 
 		retrievedCustomerInvoiceUUID := customerInvoiceUUIDFromMetadata(meta)
@@ -771,6 +817,17 @@ func (p *PaymentFlowImpl) AddInvoiceToTransaction(
 		nil,
 	)
 	return resp, nil
+}
+
+func ensureNoTransactionInvoice(ctx context.Context, invoiceRepo repository.TransactionInvoiceRepository, transactionID uint) error {
+	invoice, err := invoiceRepo.ByTransactionID(ctx, transactionID)
+	if err != nil {
+		return err
+	}
+	if invoice != nil {
+		return ErrTransactionInvoiceAlreadyExists
+	}
+	return nil
 }
 
 // AdminUpdateDepositReceiptStatus approves or rejects a receipt and on approval credits wallet like normal flow.
@@ -897,7 +954,7 @@ func (p *PaymentFlowImpl) AdminUpdateDepositReceiptStatus(
 		if err := p.updatePaymentRequest(txCtx, paymentRequest, callbackReq, mapping); err != nil {
 			return err
 		}
-		if err := p.updateBalances(txCtx, paymentRequest, callbackReq); err != nil {
+		if err := p.updateBalances(txCtx, paymentRequest, callbackReq, &receipt.ID); err != nil {
 			return err
 		}
 
@@ -1076,19 +1133,23 @@ func (p *PaymentFlowImpl) convertTransactionHistoryRecordToTransactionHistoryIte
 			NationalID:              transaction.Customer.NationalID,
 			AccountType:             transaction.Customer.AccountType.TypeName,
 		},
-		Status:              status,
-		Amount:              amount,
-		CustomerCredit:      customerCredit,
-		AgencyShareWithTax:  agencyShareWithTax,
-		Currency:            transaction.Currency,
-		Operation:           operation,
-		Source:              source,
-		DepositMethod:       depositMethod,
-		DateTime:            transaction.CreatedAt,
-		ExternalRef:         externalRef,
-		BalanceBefore:       balanceBefore,
-		BalanceAfter:        balanceAfter,
-		CustomerInvoiceUUID: customerInvoiceUUID,
+		Status:               status,
+		Amount:               amount,
+		CustomerCredit:       customerCredit,
+		AgencyShareWithTax:   agencyShareWithTax,
+		Currency:             transaction.Currency,
+		Operation:            operation,
+		Source:               source,
+		DepositMethod:        depositMethod,
+		ReceiptMethod:        transaction.ReceiptMethod,
+		Note:                 transaction.ReceiptNote,
+		ReceiptUUID:          transaction.ReceiptUUID,
+		DateTime:             transaction.CreatedAt,
+		ExternalRef:          externalRef,
+		BalanceBefore:        balanceBefore,
+		BalanceAfter:         balanceAfter,
+		CustomerInvoiceUUID:  customerInvoiceUUID,
+		TransactionInvoiceID: transaction.TransactionInvoiceID,
 		// Metadata:           meta,
 	}, nil
 }
@@ -1139,4 +1200,100 @@ func (p *PaymentFlowImpl) validateCustomerInvoiceUUIDForApproval(ctx context.Con
 		return ErrDepositReceiptInvoiceInvalid
 	}
 	return nil
+}
+
+func (p *PaymentFlowImpl) DetachInvoiceFromTransaction(ctx context.Context, transactionUUID uuid.UUID, adminID uint, metadata *ClientMetadata) (*dto.AdminDetachInvoiceResponse, error) {
+	response := &dto.AdminDetachInvoiceResponse{TransactionUUID: transactionUUID.String(), InvoiceType: "none"}
+	var removed string
+	err := repository.WithTransaction(ctx, p.db, func(txCtx context.Context) error {
+		trx, err := p.transactionRepo.ByUUID(txCtx, transactionUUID.String())
+		if err != nil {
+			return err
+		}
+		if trx == nil {
+			return ErrTransactionNotFound
+		}
+		if err = repository.LockTransactionForUpdate(txCtx, trx.ID); err != nil {
+			return err
+		}
+		trx, err = p.transactionRepo.ByID(txCtx, trx.ID)
+		if err != nil {
+			return err
+		}
+		if trx == nil {
+			return ErrTransactionNotFound
+		}
+		var meta map[string]json.RawMessage
+		if err = json.Unmarshal(trx.Metadata, &meta); err != nil || meta == nil {
+			return fmt.Errorf("invalid transaction metadata")
+		}
+		var source, operation string
+		_ = json.Unmarshal(meta["source"], &source)
+		_ = json.Unmarshal(meta["operation"], &operation)
+		if source != models.TransactionSourceIncreaseCustomerFreePlusCredit || operation != "increase_customer_free_plus_credit" {
+			return ErrTransactionNotFound
+		}
+		if err = ensureNoTransactionInvoice(txCtx, p.transactionInvoiceRepo, trx.ID); err != nil {
+			return err
+		}
+		raw, exists := meta["customer_invoice_uuid"]
+		if !exists || string(raw) == "null" {
+			return nil
+		}
+		var stored string
+		if json.Unmarshal(raw, &stored) != nil {
+			return ErrTransactionInvoiceAssociationInvalid
+		}
+		parsed, err := uuid.Parse(strings.TrimSpace(stored))
+		if err != nil || parsed == uuid.Nil {
+			return ErrTransactionInvoiceAssociationInvalid
+		}
+		if err := repository.RemoveCustomerInvoiceAssociation(txCtx, trx.ID, utils.UTCNow()); err != nil {
+			return err
+		}
+		removed = parsed.String()
+		return nil
+	})
+	if err == nil && removed != "" {
+		response.Detached = true
+	}
+	code := "success"
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrTransactionNotFound):
+			code = "TRANSACTION_NOT_FOUND"
+		case errors.Is(err, ErrTransactionInvoiceAlreadyExists):
+			code = "TRANSACTION_INVOICE_ALREADY_EXISTS"
+		case errors.Is(err, ErrTransactionInvoiceAssociationInvalid):
+			code = "TRANSACTION_INVOICE_ASSOCIATION_INVALID"
+		default:
+			code = "ADMIN_DETACH_INVOICE_FAILED"
+		}
+	}
+	auditMeta := map[string]any{"admin_id": adminID, "transaction_uuid": transactionUUID.String(), "detached": response.Detached, "outcome": code}
+	if response.Detached {
+		auditMeta["removed_file_uuid"] = removed
+	}
+	// Use the same audit helper as other admin flows, while preserving the
+	// explicit actor and client metadata supplied to this operation.
+	auditCtx := context.WithValue(ctx, utils.AdminIDKey, adminID)
+	if metadata != nil {
+		if metadata.IPAddress != "" {
+			auditCtx = context.WithValue(auditCtx, utils.IPAddressKey, metadata.IPAddress)
+		}
+		if metadata.UserAgent != "" {
+			auditCtx = context.WithValue(auditCtx, utils.UserAgentKey, metadata.UserAgent)
+		}
+		if metadata.RequestID != "" {
+			auditCtx = context.WithValue(auditCtx, utils.RequestIDKey, metadata.RequestID)
+		}
+	}
+	if auditErr := logAdminAction(auditCtx, p.auditRepo, models.AuditActionAdminDetachInvoiceFromTransaction,
+		"Admin detached invoice from transaction", err == nil, nil, auditMeta, err); auditErr != nil {
+		log.Printf("detach invoice audit persistence failed: %v", auditErr)
+	}
+	if err != nil {
+		return nil, NewBusinessError("ADMIN_DETACH_INVOICE_FAILED", "Failed to detach invoice", err)
+	}
+	return response, nil
 }

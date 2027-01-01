@@ -22,6 +22,7 @@ type BundleHandlerInterface interface {
 	Create(c fiber.Ctx) error
 	Update(c fiber.Ctx) error
 	Get(c fiber.Ctx) error
+	GetForAdmin(c fiber.Ctx) error
 	List(c fiber.Ctx) error
 	RequestTagEvaluation(c fiber.Ctx) error
 	GetTagEvaluationStatus(c fiber.Ctx) error
@@ -209,12 +210,13 @@ func (h *BundleHandler) GetActionSummary(c fiber.Ctx) error {
 		200,
 		"Action summary retrieved",
 		dto.BundleActionSummaryResponse{
-			BundleID:               x.BundleID,
-			HasActiveActionFiles:   x.HasActiveActionFiles,
-			ActionCount:            x.ActionCount,
-			EligibleDeliveredCount: x.EligibleDeliveredCount,
-			BundleAvgATR:           x.BundleAvgATR,
-			UpdatedAt:              x.UpdatedAt,
+			BundleDeliveredAudienceCount: x.BundleDeliveredAudienceCount,
+			BundleID:                     x.BundleID,
+			HasActiveActionFiles:         x.HasActiveActionFiles,
+			ActionCount:                  x.ActionCount,
+			EligibleDeliveredCount:       x.EligibleDeliveredCount,
+			BundleAvgATR:                 x.BundleAvgATR,
+			UpdatedAt:                    x.UpdatedAt,
 		},
 	)
 }
@@ -262,14 +264,7 @@ func NewBundleHandler(
 }
 
 func (h *BundleHandler) ErrorResponse(c fiber.Ctx, statusCode int, message, errorCode string, details any) error {
-	return c.Status(statusCode).JSON(dto.APIResponse{
-		Success: false,
-		Message: message,
-		Error: dto.ErrorDetail{
-			Code:    errorCode,
-			Details: details,
-		},
-	})
+	return errorResponse(c, statusCode, message, errorCode, details)
 }
 
 func (h *BundleHandler) SuccessResponse(c fiber.Ctx, statusCode int, message string, data any) error {
@@ -393,6 +388,12 @@ func (h *BundleHandler) Update(c fiber.Ctx) error {
 // @Failure 500 {object} dto.APIResponse "Internal server error"
 // @Router /api/v1/bundles/{id} [get]
 func (h *BundleHandler) Get(c fiber.Ctx) error {
+	return h.getBundle(c, false)
+}
+func (h *BundleHandler) GetForAdmin(c fiber.Ctx) error {
+	return h.getBundle(c, true)
+}
+func (h *BundleHandler) getBundle(c fiber.Ctx, admin bool) error {
 	idStr := c.Params("id")
 	id, err := strconv.Atoi(idStr)
 	if err != nil || id <= 0 {
@@ -413,7 +414,12 @@ func (h *BundleHandler) Get(c fiber.Ctx) error {
 	ctx, cancel := h.createRequestContextWithTimeout(c, "/api/v1/bundles/:id", 30*time.Second)
 	defer cancel()
 
-	res, err := h.flow.GetBundle(ctx, &req, metadata)
+	var res *dto.GetBundleResponse
+	if admin {
+		res, err = h.flow.GetBundleForAdmin(ctx, &req)
+	} else {
+		res, err = h.flow.GetBundle(ctx, &req, metadata)
+	}
 	if err != nil {
 		log.Println("Get bundle failed", err)
 		return h.handleBundleFlowError(c, err, fiber.StatusInternalServerError, "Failed to get bundle", "GET_BUNDLE_FAILED")

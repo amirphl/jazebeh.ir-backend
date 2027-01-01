@@ -53,6 +53,14 @@ done
 	printf '[deploy-production] ERROR: CAMPAIGN_EXECUTION_ENABLED must be false in .env.beta\n' >&2
 	exit 1
 }
+[[ "${CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED:-true}" == true ]] || {
+	printf '[deploy-production] ERROR: CAMPAIGN_DELIVERY_RATE_MONITOR_ENABLED must be true; yamata-app-beta owns it\n' >&2
+	exit 1
+}
+[[ "${CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED:-true}" == true ]] || {
+	printf '[deploy-production] ERROR: CAMPAIGN_CLICK_INTEGRITY_MONITOR_ENABLED must be true; yamata-app-beta owns it\n' >&2
+	exit 1
+}
 [[ "${SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED:-}" == true ]] || {
 	printf '[deploy-production] ERROR: SMART_TARGETING_CAPACITY_SCHEDULER_ENABLED must be true in .env.beta\n' >&2
 	exit 1
@@ -69,6 +77,18 @@ done
 	printf '[deploy-production] ERROR: TAG_TEST_PERFORMANCE_SCHEDULER_ENABLED must be true in .env.beta\n' >&2
 	exit 1
 }
+[[ "${CLICK_RATE_SCHEDULER_ENABLED:-true}" == true ]] || {
+	printf '[deploy-production] ERROR: CLICK_RATE_SCHEDULER_ENABLED must be true; yamata-app-beta owns click-rate materialization\n' >&2
+	exit 1
+}
+[[ "${CAMPAIGN_AUDIENCE_REPORT_SCHEDULER_ENABLED:-true}" == true ]] || {
+	printf '[deploy-production] ERROR: CAMPAIGN_AUDIENCE_REPORT_SCHEDULER_ENABLED must be true in .env.beta; yamata-app-beta owns it with the persistent export volume\n' >&2
+	exit 1
+}
+[[ "${BUNDLE_ACTION_FILE_SCHEDULER_ENABLED:-true}" == true ]] || {
+	printf '[deploy-production] ERROR: BUNDLE_ACTION_FILE_SCHEDULER_ENABLED must be true in .env.beta; yamata-app-beta owns it with the upload volume\n' >&2
+	exit 1
+}
 [[ "${CAMPAIGN_REFUND_RECONCILIATION_SCHEDULER_ENABLED:-false}" == true ]] || {
 	printf '[deploy-production] ERROR: CAMPAIGN_REFUND_RECONCILIATION_SCHEDULER_ENABLED must be true in .env.beta; yamata-app-beta owns it with the other API schedulers\n' >&2
 	exit 1
@@ -83,6 +103,7 @@ done
 }
 
 cd "$PROJECT_ROOT"
+"$SCRIPT_DIR/capture-production-beta-container-logs.sh"
 "$SCRIPT_DIR/deploy-beta.sh" "$@"
 "$SCRIPT_DIR/deploy-campaign-scheduler-beta.sh" yamata-no-orochi
 "$SCRIPT_DIR/check-yamata-production.sh" "$PROJECT_ROOT"

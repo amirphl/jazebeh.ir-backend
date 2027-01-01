@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, time::Duration};
+use std::{env, time::Duration};
 
 use chrono::Utc;
 use external_shortlink::{
@@ -14,23 +14,22 @@ fn settings(database_url: String) -> Settings {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         database_url,
         api_token: "x".repeat(32),
-        spool_path: PathBuf::from("/tmp/not-used.sqlite3"),
         pool_min_size: 0,
         pool_max_size: 2,
         db_command_timeout: Duration::from_secs(5),
         db_lock_timeout: Duration::from_secs(5),
+        click_queue_capacity: 32,
+        click_batch_size: 4,
+        click_flush_interval: Duration::from_secs(3),
         click_insert_timeout: Duration::from_millis(100),
         link_lookup_timeout: Duration::from_millis(100),
         cache_max_entries: 100,
-        cache_preload_entries: 0,
+        cache_preload_batch_size: 2,
+        cache_ttl: Duration::from_secs(86400),
+        cache_budget_bytes: 1024 * 1024,
         admin_batch_max_links: 100,
         click_fetch_max_limit: 100,
         max_admin_body_bytes: 1024 * 1024,
-        spool_max_bytes: 1024 * 1024,
-        spool_max_events: 100,
-        spool_replay_batch_size: 10,
-        spool_replay_interval: Duration::from_secs(1),
-        spool_operation_timeout: Duration::from_secs(1),
         acknowledged_retention_days: 7,
         purge_interval: Duration::from_secs(60),
     }
@@ -51,6 +50,55 @@ fn link(code: String) -> LinkInput {
         source_created_at: Some(Utc::now()),
         source_updated_at: Some(Utc::now()),
     }
+}
+
+#[tokio::test]
+#[ignore = "requires EXTERNAL_SHORTLINK_TEST_DATABASE_URL"]
+async fn click_fetch_waits_for_lower_uncommitted_id() {
+    let database_url = env::var("EXTERNAL_SHORTLINK_TEST_DATABASE_URL")
+        .expect("EXTERNAL_SHORTLINK_TEST_DATABASE_URL must be set");
+    let pool = PgPool::connect(&database_url).await.unwrap();
+    let database = Database::new(&settings(database_url)).unwrap();
+    let code = format!("order-{}", Uuid::new_v4().simple());
+    let mapping = link(code.clone()).validate_and_normalize().unwrap();
+    database.upload_links(&[mapping]).await.unwrap();
+    let stored_link = database.lookup_link(&code).await.unwrap().unwrap();
+    let first = click_from_link(&stored_link, None, None, None);
+    let second = click_from_link(&stored_link, None, None, None);
+    let mut pending = pool.begin().await.unwrap();
+    let first_id: i64 = sqlx::query_scalar(
+        "INSERT INTO clicks_v2 (event_id, short_code, link_id, long_url, clicked_at) VALUES ($1, $2, $3, $4, $5) RETURNING click_id",
+    )
+    .bind(first.event_id)
+    .bind(&first.short_code)
+    .bind(first.link_id)
+    .bind(&first.long_url)
+    .bind(first.clicked_at)
+    .fetch_one(&mut *pending)
+    .await
+    .unwrap();
+    database
+        .insert_clicks(std::slice::from_ref(&second))
+        .await
+        .unwrap();
+    let second_id: i64 = sqlx::query_scalar("SELECT click_id FROM clicks_v2 WHERE event_id=$1")
+        .bind(second.event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(first_id < second_id);
+    let reader = database.clone();
+    let mut page_task = tokio::spawn(async move { reader.fetch_clicks(first_id - 1, 100).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut page_task)
+            .await
+            .is_err(),
+        "fetch crossed an uncommitted lower ID"
+    );
+    pending.commit().await.unwrap();
+    let (page, _) = page_task.await.unwrap().unwrap();
+    assert!(page.iter().any(|click| click.click_id == first_id));
+    assert!(page.iter().any(|click| click.click_id == second_id));
 }
 
 #[tokio::test]
@@ -108,6 +156,7 @@ async fn postgres_mapping_click_cursor_and_idempotency() {
     };
     database.upload_links(&[cleared_metadata]).await.unwrap();
     let cleared = database.lookup_link(&code).await.unwrap().unwrap();
+    assert_eq!(cleared.metadata_revision, 1);
     assert!(cleared.short_url.is_none());
     assert!(cleared.source_link_id.is_none());
     assert!(cleared.campaign_id.is_none());
@@ -151,16 +200,18 @@ async fn postgres_mapping_click_cursor_and_idempotency() {
 
     let stored_link = database.lookup_link(&code).await.unwrap().unwrap();
     let event = click_from_link(&stored_link, None, None, None);
-    database.insert_click(&event).await.unwrap();
-    database.insert_click(&event).await.unwrap();
-    let second = click_from_link(&stored_link, None, None, None);
-    database.insert_spooled_clicks(&[second]).await.unwrap();
 
-    let own_click_id: i64 = sqlx::query_scalar("SELECT click_id FROM clicks WHERE event_id = $1")
-        .bind(event.event_id)
-        .fetch_one(&setup_pool)
-        .await
-        .unwrap();
+    let second = click_from_link(&stored_link, None, None, None);
+    let batch = [event.clone(), second.clone(), event.clone()];
+    database.insert_clicks(&batch).await.unwrap();
+    database.insert_clicks(&batch).await.unwrap();
+
+    let own_click_id: i64 =
+        sqlx::query_scalar("SELECT click_id FROM clicks_v2 WHERE event_id = $1")
+            .bind(event.event_id)
+            .fetch_one(&setup_pool)
+            .await
+            .unwrap();
     let (page, _) = database.fetch_clicks(own_click_id - 1, 10).await.unwrap();
     assert_eq!(page.first().unwrap().event.event_id, event.event_id);
     let final_id = page.last().unwrap().click_id;
@@ -172,19 +223,22 @@ async fn postgres_mapping_click_cursor_and_idempotency() {
     // production index is verified by the deployment schema; this confirms
     // that timestamp ordering preserves cursor-based deletion semantics.
     sqlx::query(
-        "UPDATE clicks SET clicked_at = CURRENT_TIMESTAMP - INTERVAL '8 days' WHERE event_id = $1",
+        "UPDATE clicks_v2 SET clicked_at = CURRENT_TIMESTAMP - INTERVAL '8 days' WHERE event_id = $1",
     )
     .bind(event.event_id)
     .execute(&setup_pool)
     .await
     .unwrap();
-    assert!(database.purge_acknowledged(7).await.unwrap() >= 1);
-    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks WHERE event_id = $1")
+    // Partition retention is performed by the privileged host maintenance
+    // timer; the application purge loop drains only legacy rows during the
+    // online migration.
+    assert_eq!(database.purge_acknowledged(7).await.unwrap(), 0);
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks_v2 WHERE event_id = $1")
         .bind(event.event_id)
         .fetch_one(&setup_pool)
         .await
         .unwrap();
-    assert_eq!(retained, 0);
+    assert_eq!(retained, 1);
 }
 
 // Exercise real mapping lookup and persisted clicks alongside a local destination.
@@ -230,9 +284,7 @@ async fn automated_visits_track_without_reaching_destination() {
         .upload_links(&[mapping.clone()])
         .await
         .unwrap();
-    let directory = tempfile::tempdir().unwrap();
     let mut config = settings(database_url);
-    config.spool_path = directory.path().join("clicks.sqlite3");
     config.click_insert_timeout = Duration::from_secs(5);
     config.link_lookup_timeout = Duration::from_secs(5);
     let state = AppState::initialize(config).await.unwrap();
@@ -284,13 +336,7 @@ async fn automated_visits_track_without_reaching_destination() {
         }
         assert_eq!(hits.load(Ordering::Relaxed), index.div_ceil(2) as u64);
     }
-    let clicks: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks WHERE short_code = $1")
-        .bind(&code)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(clicks, 4);
-    let missing = router(state)
+    let missing = router(state.clone())
         .oneshot(
             Request::builder()
                 .uri("/unknown-preview-code")
@@ -300,7 +346,118 @@ async fn automated_visits_track_without_reaching_destination() {
         )
         .await
         .unwrap();
+    state.drain_clicks().await.unwrap();
+    let clicks: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks_v2 WHERE short_code = $1")
+        .bind(&code)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(clicks, 4);
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
     server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires EXTERNAL_SHORTLINK_TEST_DATABASE_URL"]
+async fn cache_preloads_recent_pages_and_expires_by_publication() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use external_shortlink::server::{AppState, router};
+    use tower::ServiceExt;
+
+    let url = env::var("EXTERNAL_SHORTLINK_TEST_DATABASE_URL").unwrap();
+    let pool = PgPool::connect(&url).await.unwrap();
+    let mut config = settings(url);
+    config.cache_ttl = Duration::from_secs(60);
+    config.link_lookup_timeout = Duration::from_secs(5);
+    config.cache_preload_batch_size = 2;
+    config.cache_max_entries = 1000;
+    let prefix = Uuid::new_v4().simple().to_string();
+    let codes: Vec<_> = (0..6).map(|i| format!("{prefix}-{i}")).collect();
+    let db = Database::new(&config).unwrap();
+    db.upload_links(&codes.iter().cloned().map(link).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE links SET created_at = now() - interval '61 seconds' WHERE code = $1")
+        .bind(&codes[5])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state = AppState::initialize(config).await.unwrap();
+    let app = router(state.clone());
+    for code in codes.iter().chain(std::iter::once(&codes[5])) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::head(format!("/{code}"))
+                    .header("user-agent", "Mozilla/5.0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+    }
+    // Hold a cold lookup open until concurrent handlers are waiting on it.
+    let cold = format!("{prefix}-cold");
+    db.upload_links(&[link(cold.clone())]).await.unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE links IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let request = Request::head(format!("/{cold}"))
+            .header("user-agent", "Mozilla/5.0")
+            .body(Body::empty())
+            .unwrap();
+        requests.spawn(app.clone().oneshot(request));
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let metrics = app
+                .clone()
+                .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let text = String::from_utf8(
+                to_bytes(metrics.into_body(), 100000)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            if text.contains("external_shortlink_cache_lookups_total{result=\"miss\"} 21") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    lock.commit().await.unwrap();
+    while let Some(result) = requests.join_next().await {
+        assert_eq!(result.unwrap().unwrap().status(), StatusCode::FOUND);
+    }
+    let response = app
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = String::from_utf8(
+        to_bytes(response.into_body(), 100000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        text.contains("external_shortlink_cache_lookups_total{result=\"hit\"} 6"),
+        "{text}"
+    );
+    assert!(text.contains("external_shortlink_cache_database_loads_total 2\n"));
+    state.drain_clicks().await.unwrap();
 }
