@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, future::Future, time::Duration};
 
 use chrono::Utc;
-use sqlx::{PgPool, Postgres, postgres::PgPoolOptions};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use thiserror::Error;
 use tracing::warn;
 
@@ -44,6 +44,49 @@ pub enum DatabaseError {
     UnknownAcknowledgement,
     #[error(transparent)]
     Sql(#[from] sqlx::Error),
+}
+
+/// PostgreSQL reports "no partition of relation ... found for row" as a
+/// check-violation SQLSTATE, so the message decides whether this is the one
+/// check violation the click path treats as a partition-schema problem.
+pub(crate) const MISSING_PARTITION_SQLSTATE: &str = "23514";
+/// `insufficient_privilege`: the runtime role cannot read or write an object it
+/// needs, which is a grant problem rather than a transient database problem.
+pub(crate) const INSUFFICIENT_PRIVILEGE_SQLSTATE: &str = "42501";
+
+/// A click-store failure that points at the deployment instead of at a transient
+/// database problem. Naming these explicitly is what keeps a day-boundary
+/// failure from looking like a random outage.
+pub(crate) struct StorageFault {
+    pub(crate) reason: &'static str,
+    pub(crate) action: &'static str,
+}
+
+pub(crate) fn click_storage_fault(error: &DatabaseError) -> Option<StorageFault> {
+    let DatabaseError::Sql(sqlx::Error::Database(database_error)) = error else {
+        return None;
+    };
+    match database_error.code().as_deref() {
+        // The service schema installs a default partition precisely so this
+        // cannot happen; a match means the schema is stale.
+        Some(MISSING_PARTITION_SQLSTATE)
+            if database_error
+                .message()
+                .contains("no partition of relation") =>
+        {
+            Some(StorageFault {
+                reason: "missing_partition",
+                action: "clicks_v2 has no partition for this click day and no default partition; apply the deployment schema",
+            })
+        }
+        // Queries name the partitioned parent, so this is about the parent's
+        // grants or another click-store object, not about a partition's own ACL.
+        Some(INSUFFICIENT_PRIVILEGE_SQLSTATE) => Some(StorageFault {
+            reason: "permission_denied",
+            action: "the runtime role lacks privileges on the click store; run the partition maintenance unit or deploy to reconcile grants",
+        }),
+        _ => None,
+    }
 }
 
 impl Database {
@@ -109,33 +152,56 @@ impl Database {
         .await
     }
 
-    pub async fn insert_click(&self, event: &ClickEvent) -> Result<(), DatabaseError> {
+    pub async fn insert_clicks(&self, events: &[ClickEvent]) -> Result<(), DatabaseError> {
+        if events.is_empty() {
+            return Ok(());
+        }
         let mut transaction = self.pool.begin().await?;
-        // A PostgreSQL sequence value is assigned before COMMIT. Without this
-        // transaction lock, click 101 can commit and be acknowledged before an
-        // earlier transaction holding click 100 commits; the ID cursor would
-        // then skip 100 forever. Keep allocation, persistence, and commit
-        // ordered. This is deliberately scoped to click writes only; mapping
-        // uploads and click reads remain concurrent.
+        // Serialize ID allocation through commit, once per batch, so readers can
+        // safely advance their cursor across concurrent service replicas.
         sqlx::query("SELECT pg_advisory_xact_lock(734_913_001)")
             .execute(&mut *transaction)
             .await?;
-        let click_id = sqlx::query_scalar::<_, i64>("SELECT nextval('clicks_click_id_seq')")
-            .fetch_one(&mut *transaction)
-            .await?;
-        let inserted = sqlx::query_scalar::<_, uuid::Uuid>(
-            "INSERT INTO click_event_dedup (event_id, click_id, clicked_at) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING RETURNING event_id",
+        sqlx::query(
+            "WITH incoming AS MATERIALIZED (
+               SELECT nextval('clicks_click_id_seq') AS click_id, batch.*
+               FROM UNNEST(
+                   $1::uuid[], $2::text[], $3::bigint[], $4::text[], $5::text[],
+                   $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[],
+                   $11::text[], $12::boolean[], $13::timestamptz[], $14::timestamptz[], $15::timestamptz[],
+                   $16::text[], $17::text[], $18::text[]
+               ) AS batch(event_id, short_code, link_id, long_url, short_url, source_link_id, campaign_id,
+                          client_id, scenario_id, scenario_name, phone_number, is_test, link_created_at,
+                          link_updated_at, clicked_at, client_ip, user_agent, referer)
+             ), accepted AS (
+               INSERT INTO click_event_dedup (event_id, click_id, clicked_at)
+               SELECT event_id, click_id, clicked_at FROM incoming
+               ON CONFLICT (event_id) DO NOTHING RETURNING click_id
+             )
+             INSERT INTO clicks_v2 (click_id, event_id, short_code, link_id, long_url, short_url, source_link_id,
+                 campaign_id, client_id, scenario_id, scenario_name, phone_number, is_test, link_created_at,
+                 link_updated_at, clicked_at, client_ip, user_agent, referer)
+             SELECT incoming.* FROM incoming JOIN accepted USING (click_id)"
         )
-        .bind(event.event_id)
-        .bind(click_id)
-        .bind(event.clicked_at)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if inserted.is_some() {
-            insert_click_query(event, click_id)
-                .execute(&mut *transaction)
-                .await?;
-        }
+        .bind(events.iter().map(|e| e.event_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.short_code.as_str()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.link_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.long_url.as_str()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.short_url.as_deref()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.source_link_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.campaign_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.client_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.scenario_id).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.scenario_name.as_deref()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.phone_number.as_deref()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.is_test).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.link_created_at).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.link_updated_at).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.clicked_at).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.client_ip.as_deref()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.user_agent.as_deref()).collect::<Vec<_>>())
+        .bind(events.iter().map(|e| e.referer.as_deref()).collect::<Vec<_>>())
+        .execute(&mut *transaction).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -531,42 +597,6 @@ pub struct UploadResult {
     pub created: usize,
     pub existing: usize,
     pub persisted: Vec<LinkRecord>,
-}
-
-fn insert_click_query(
-    event: &ClickEvent,
-    click_id: i64,
-) -> sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments> {
-    sqlx::query(
-        "
-        INSERT INTO clicks_v2 (
-            click_id, event_id, short_code, link_id, long_url, short_url, source_link_id, campaign_id, client_id,
-            scenario_id, scenario_name, phone_number, is_test, link_created_at, link_updated_at, clicked_at,
-            client_ip, user_agent, referer
-        ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
-        )
-        ",
-    )
-    .bind(click_id)
-    .bind(event.event_id)
-    .bind(&event.short_code)
-    .bind(event.link_id)
-    .bind(&event.long_url)
-    .bind(&event.short_url)
-    .bind(event.source_link_id)
-    .bind(event.campaign_id)
-    .bind(event.client_id)
-    .bind(event.scenario_id)
-    .bind(&event.scenario_name)
-    .bind(&event.phone_number)
-    .bind(event.is_test)
-    .bind(event.link_created_at)
-    .bind(event.link_updated_at)
-    .bind(event.clicked_at)
-    .bind(&event.client_ip)
-    .bind(&event.user_agent)
-    .bind(&event.referer)
 }
 
 fn mapping_sql(operation: &str) -> String {
