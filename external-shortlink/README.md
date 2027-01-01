@@ -29,12 +29,19 @@ capacity before making deployment changes.
 - **Mappings:** PostgreSQL is the source of truth. Its unique code index plus
   a post-insert conflict check make immutable code-to-destination writes
   race-safe without serializing unrelated batches, and mappings are held in a
-  bounded concurrent cache. A cache hit avoids a mapping lookup, but click
-  persistence remains fail-closed when PostgreSQL is unavailable.
-- **Click durability:** every click has a UUID idempotency key and is committed
-  transactionally to PostgreSQL before a redirect is returned. PostgreSQL is
-  the only durable store; an unavailable database yields `503`, never an
-  untracked redirect.
+  bounded concurrent cache. Cache hits serve redirects during database outages.
+- **Click buffering:** tracked GETs enqueue in RAM and respond immediately. The writer flushes
+  after `EXTERNAL_SHORTLINK_CLICK_FLUSH_INTERVAL_SECONDS` (default 3) or
+  `EXTERNAL_SHORTLINK_CLICK_BATCH_SIZE` events (default 2,000). Each batch uses one
+  PostgreSQL transaction and stable event UUIDs for idempotent retries.
+  The timer starts at enqueue. Timeouts reduce the batch size, which grows again
+  after successful writes. A stalled writer can delay persistence beyond the timer.
+  If the writer exits unexpectedly, the service shuts down for systemd to restart.
+  `EXTERNAL_SHORTLINK_CLICK_QUEUE_CAPACITY` defaults to 1,200,000 slots. A separate
+  768 MiB estimated memory budget protects the process when URLs or headers are large.
+  At either limit the service drops new analytics and continues serving redirects.
+  SIGTERM and Ctrl-C stop new requests and drain admitted events, with up to four minutes
+  for the writer after request shutdown. A crash or expired drain deadline can lose pending clicks.
 - **Partition safety net:** `clicks_v2` keeps a default partition, so a click is
   never rejected because the partition for its UTC day is missing. Day
   partitions in a rolling window are what retention drops; the default partition
@@ -78,8 +85,7 @@ sudo docker compose -f /opt/external-shortlink/app/deploy/postgres.compose.yml l
 ```
 
 The service logs state transitions and actionable failures rather than every
-successful redirect. Repeated spool-write failures are rate-limited to one
-event per minute; their exact volume is retained in Prometheus counters.
+successful redirect. Queue admission drops and pending clicks are visible in Prometheus.
 
 ## Operations command reference
 
@@ -192,11 +198,11 @@ sudo journalctl -u external-shortlink --since '2 hours ago' -o cat | grep -F 'RE
 
 Prometheus should scrape `/metrics` from an address allowed by Nginx. For a
 local investigation, save the response and inspect redirect failures,
-PostgreSQL failures, spool pressure, and pool timeouts.
+PostgreSQL failures, queue pressure, and pool timeouts.
 
 ```sh
 curl -fsS http://127.0.0.1:8081/metrics | tee /tmp/external-shortlink.metrics
-rg 'external_shortlink_(redirect_requests_total|postgres_errors_total|postgres_pool_timeouts_total|spool_|mapping_uploads_total)' /tmp/external-shortlink.metrics
+rg 'external_shortlink_(redirect_requests_total|postgres_errors_total|postgres_pool_timeouts_total|click_pending|click_dropped_total|mapping_uploads_total)' /tmp/external-shortlink.metrics
 
 df -h / /var/lib/external-shortlink
 df -i / /var/lib/external-shortlink
@@ -232,7 +238,7 @@ curl --resolve jzbe.ir:443:127.0.0.1 -fsSI https://jzbe.ir/node-metrics
 The central Prometheus configuration includes the `external_shortlink` and
 `external_shortlink_node` HTTPS jobs, while
 `docker/prometheus/rules/external-shortlink.yml` provides baseline availability,
-5xx, spool-age, and click-loss alerts. Apply the configuration on the server
+5xx, queue-backlog, and click-loss alerts. Apply the configuration on the server
 that hosts the production Compose stack:
 
 ```sh
@@ -252,19 +258,14 @@ histogram_quantile(0.99, sum by (le) (rate(external_shortlink_redirect_latency_s
 # Redirect 5xx percentage
 100 * sum(rate(external_shortlink_redirect_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(external_shortlink_redirect_requests_total[5m])), 0.001)
 
-# Spool pressure and click-loss rate
-external_shortlink_spool_oldest_event_age_seconds
-sum by (reason) (rate(external_shortlink_spool_rejected_total[5m]))
+# Pending clicks and queue drop rate
+external_shortlink_click_pending
+rate(external_shortlink_click_dropped_total[5m])
 
 # Remote host CPU and available memory
 100 - (avg by (instance) (rate(node_cpu_seconds_total{job="external_shortlink_node",mode="idle"}[5m])) * 100)
 node_memory_MemAvailable_bytes{job="external_shortlink_node"}
 ```
-
-The spool is a live SQLite database. Do not edit, delete, copy only its main
-file, or run `VACUUM` against it while the service is active. Monitor it via
-metrics; recovery backups must include the SQLite database plus `-wal` and
-`-shm` sidecars.
 
 ### PostgreSQL and Nginx maintenance
 
@@ -294,29 +295,16 @@ Do not use `VACUUM FULL` during normal operation: it takes an exclusive lock.
 
 ### Backups
 
-Take PostgreSQL dumps to storage outside this VM and include the SQLite spool.
-To obtain a consistent spool backup, briefly stop the redirect service before
-archiving its database and WAL sidecars, then start it again. Verify that the
-backup destination has sufficient space before running these commands.
+Take PostgreSQL dumps to storage outside this VM. Only committed clicks are included.
 
 ```sh
 sudo install -d -o root -g root -m 0700 /root/external-shortlink-backups
 sudo sh -ceu 'docker compose -f /opt/external-shortlink/app/deploy/postgres.compose.yml exec -T postgres sh -ceu '\''PGPASSWORD="$POSTGRES_PASSWORD" pg_dump --host 127.0.0.1 --port 5432 --username "$POSTGRES_USER" --format=custom --file=- "$POSTGRES_DB"'\'' > /root/external-shortlink-backups/postgres-$(date -u +%Y%m%dT%H%M%SZ).dump'
 
-sudo systemctl stop external-shortlink
-sudo tar -C /var/lib/external-shortlink -czf /root/external-shortlink-backups/spool-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
-  click-spool.sqlite3*
-sudo systemctl start external-shortlink
-sudo systemctl is-active --quiet external-shortlink
 ```
 
 Copy the resulting backup files to encrypted off-host storage and test restore
-procedures on a non-production host. Do not overwrite a live PostgreSQL volume
-or spool as an ad-hoc recovery action.
-
-The process starts when PostgreSQL is down so cached mappings can be resolved
-after recovery. It returns `503` until PostgreSQL can durably record the click;
-it never emits an untracked redirect or invents a destination.
+procedures on a non-production host. A cold mapping lookup requires PostgreSQL. Cached mappings continue to serve while the writer retries.
 
 ## API contract
 
@@ -324,7 +312,7 @@ The Rust rewrite keeps the API consumed by Yamata unchanged.
 
 | Endpoint | Authentication | Purpose |
 | --- | --- | --- |
-| `GET /{code}` | public | `302` redirect only after its click is durably committed |
+| `GET /{code}` | public | enqueue click and redirect human visitors |
 | `HEAD /{code}` | public | the same `302` without recording a click |
 | `GET /healthz` | public through Nginx | process liveness |
 | `GET /readyz` | public through Nginx | PostgreSQL readiness |
@@ -478,8 +466,8 @@ internet.
 ## Failure drills and monitoring
 
 Before a real cutover, use a non-production node to test a cache-hot redirect,
-then stop PostgreSQL. Confirm the redirect returns `503`, no untracked redirect
-is emitted, and normal redirects resume after PostgreSQL restarts. Also test a
+then stop PostgreSQL. Confirm the redirect still succeeds, pending clicks increase,
+and the backlog drains after PostgreSQL restarts. Also test a
 mapping conflict and multi-page click import.
 
 Alert on redirect 5xx/unknown-code rates and latency; PostgreSQL failures;
@@ -494,15 +482,9 @@ partition maintenance unit or deploy to reconcile grants). Both are logged with
 the action to take. A single standalone VM remains a single failure domain;
 introduce a second node only with separate click sources or click-ID namespaces.
 
-The processor writes structured journald events for every unexpected redirect
-outcome: invalid or missing mapping, lookup timeout/failure, every failed click
-write attempt, final withheld redirect, and an invalid redirect header after a
-click commit. Persisted successful redirects are debug-level records to avoid
-turning click volume into a log-volume outage. Each failure after event creation
-includes its `event_id` and short code; logs deliberately omit destinations,
-tokens, phone numbers, client IPs, user agents, and referrers. Mapping/API
-validation failures, persistence failures, dead-letter batches, scheduler
-retries, partition maintenance, and disk guard events are logged as well.
+The service logs mapping lookup errors and batch flush failures. Monitor pending
+clicks and drops alongside redirect latency, since visitors can receive successful
+redirects while analytics is delayed.
 
 Use `sudo ./scripts/deploy-debian-12.sh logs --since "2 hours ago"` to inspect
 the service plus partition and disk-guard units. For PostgreSQL internals, use

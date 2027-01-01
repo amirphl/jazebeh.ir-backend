@@ -2,14 +2,14 @@
 
 ## Scope and implementation status
 
-This guide describes the local short-link flow, the separate external short-link service, synchronization, click-rate backfill, and operational risks. It reflects the code in this checkout, including changes that may not yet be deployed. The expected production topology is one Yamata application instance and a separate external short-link service. See [`external-shortlink/README.md`](../external-shortlink/README.md) for that service's deployment and spool operations.
+This guide describes the local short-link flow, the separate external short-link service, synchronization, click-rate backfill, and operational risks. It reflects the code in this checkout, including changes that may not yet be deployed. The expected production topology is one Yamata application instance and a separate external short-link service. See [`external-shortlink/README.md`](../external-shortlink/README.md) for that service's deployment and queue operations.
 
 ```text
 Yamata short-link mapping ──publish──> external service mapping/cache
           │                                   │
  local visit                            external visit
           │                                   │
- resolve in Yamata DB                 external DB or SQLite spool
+ resolve in Yamata DB                 in-memory queue → external DB
           │                                   │
  in-memory buffer                     fetch ordered page
           │                                   │
@@ -31,7 +31,7 @@ Yamata creates short-link mappings with a UID (the short-link code), destination
 
 For a local visit, [`ShortLinkVisitFlow.Visit`](short_link_visit_flow.go) looks up the UID in the Yamata database, constructs a click, tries to enqueue it, and returns the destination even when the buffer rejects the event. **Redirect availability still depends on resolving the mapping:** a failed database lookup or unknown UID cannot produce a destination. The buffer only removes the click write from the request path.
 
-The external service handles its own visits. Its database write can fall back to a durable SQLite WAL spool, whose replay inserts events idempotently; if the spool is unavailable or full, it can also lose clicks. Follow the service's own metrics and logs. Its automated-request handling can record a click while withholding the destination; this differs from the local visit flow. Both downstream metrics apply the production bot/test filter.
+The external service handles its own visits. It queues visits in memory and flushes them to PostgreSQL in batches. Queue saturation and abrupt restarts can lose analytics. Follow the service's own metrics and logs. Its automated-request handling can record a click while withholding the destination; this differs from the local visit flow. Both downstream metrics apply the production bot/test filter.
 
 ## What the count and rate mean
 
@@ -63,9 +63,9 @@ Live clicks can be included while backfill remains incomplete. Until `yamata_cli
 
 When enabled, the mapping scheduler publishes pending Yamata mappings to the external service and marks them published after upload. The click scheduler fetches strictly ordered pages after its durable production cursor. [`ImportPage`](../repository/external_short_link_sync_repository.go) validates page entries and their production mappings, inserts clicks idempotently by `(source, external_click_id)`, materializes the associated campaign/UID pairs, and advances the cursor in a single transaction. Only after that commit does it acknowledge the cumulative ID to the external service. A failed import keeps the cursor unchanged and does not acknowledge the page; a failed acknowledgement after commit is retried, including when the next fetch is empty.
 
-The external source's [`fetch_clicks`](../external-shortlink/src/database.rs) takes a PostgreSQL `SHARE` table lock before reading a page. This waits for active inserts before the page snapshot and temporarily delays new inserts, preventing a committed higher sequence ID from making a lower, still-uncommitted ID disappear behind the cursor. The external redirect service's timed write and spool fallback reduce the redirect impact of that contention, but the latency and spool load must be measured. **The source fix must be deployed to the external service separately**; deploying Yamata alone does not activate it. It cannot restore events already skipped and purged before the fix.
+The external source's [`fetch_clicks`](../external-shortlink/src/database.rs) takes a PostgreSQL `SHARE` table lock before reading a page. This waits for active inserts before the page snapshot and temporarily delays new inserts, preventing a committed higher sequence ID from making a lower, still-uncommitted ID disappear behind the cursor. The external writer takes the ordering lock once per batch. Monitor pending and dropped clicks during contention. **The source fix must be deployed to the external service separately**; deploying Yamata alone does not activate it. It cannot restore events already skipped and purged before the fix.
 
-The external service has its own persistent database, SQLite spool, acknowledgement and retention behavior. Do not manually advance a cursor or acknowledge an unimported page merely to clear a backlog: that can make events unavailable for recovery. Investigate logs and repair the source/mapping/data mismatch first, then let the same page retry. Preserve backups and inspect both systems before any manual reconciliation.
+The external service has its own persistent database, in-memory queue, acknowledgement and retention behavior. Do not manually advance a cursor or acknowledge an unimported page merely to clear a backlog: that can make events unavailable for recovery. Investigate logs and repair the source/mapping/data mismatch first, then let the same page retry. Preserve backups and inspect both systems before any manual reconciliation.
 
 ## Configuration and monitoring
 
@@ -73,7 +73,7 @@ Application defaults in [`config/production.go`](../config/production.go) enable
 
 The [click-rate dashboard](../docker/grafana/dashboards/click-rate.json) and [Prometheus rules](../docker/prometheus/rules/click-rate.yml) cover buffer size, oldest event, drops by reason, flush failures, backfill progress, latency, and recipient-table storage. `yamata_click_buffer_dropped_total` counts known local enqueue losses; `yamata_click_buffer_dropped_by_reason_total` breaks them down. `yamata_click_buffer_shutdown_unflushed_total` and the shutdown log report known events remaining after final flush; a process can exit before Prometheus scrapes the counter. Abrupt process loss cannot be measured exactly from an in-memory buffer. Watch process/container memory and restart/OOM events as well as buffer metrics.
 
-External metrics include the last successful mapping upload and click fetch, imported cursor, and age of the newest click in the most recently imported page. The latter is a sampled page-age measurement, not an authoritative live queue depth or proof that the source has no backlog. Monitor external PostgreSQL, spool age/capacity, sync errors, and acknowledgement failures too. Prometheus rules alone do not ensure notifications: verify that an alert receiver is configured and tested in the deployed monitoring stack. WAL and filesystem panels depend on the corresponding exporter metrics being available.
+External metrics include the last successful mapping upload and click fetch, imported cursor, and age of the newest click in the most recently imported page. The latter is a sampled page-age measurement, not an authoritative live queue depth or proof that the source has no backlog. Monitor external PostgreSQL, queue backlog/drops, sync errors, and acknowledgement failures too. Prometheus rules alone do not ensure notifications: verify that an alert receiver is configured and tested in the deployed monitoring stack. WAL and filesystem panels depend on the corresponding exporter metrics being available.
 
 ## Known issues and tradeoffs
 
@@ -87,5 +87,5 @@ External metrics include the last successful mapping upload and click fetch, imp
 
 - Confirm the migration has completed with all pre-migration click writers stopped; then check backfill target, cursor, and completion in Grafana.
 - Check the local buffer drop rate, oldest-event age, flush errors, app logs, memory, and shutdown logs. Preserve logs before restarting an unhealthy process.
-- Verify the external service has been deployed with the page-read barrier; check mapping publication, source spool health, fetch/import/acknowledgement logs, and the production cursor.
+- Verify the external service has been deployed with the page-read barrier; check mapping publication, source queue health, fetch/import/acknowledgement logs, and the production cursor.
 - Test using isolated PostgreSQL instances: `go test ./internal/clickbuffer ./repository ./app/scheduler ./business_flow ./config`; the repository integration tests require `YAMATA_CLICK_RATE_TEST_POSTGRES_DSN`. External Rust tests run with `cargo test` in `external-shortlink`; ignored PostgreSQL tests require `EXTERNAL_SHORTLINK_TEST_DATABASE_URL` and `--ignored`. Never point integration tests at production.

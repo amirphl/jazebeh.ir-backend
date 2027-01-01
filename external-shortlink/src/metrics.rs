@@ -80,6 +80,8 @@ impl Histogram {
 }
 
 pub struct Metrics {
+    click_pending: AtomicU64,
+    click_dropped: AtomicU64,
     redirects: LabelledCounter,
     redirect_latency: Histogram,
     unknown_codes: AtomicU64,
@@ -98,6 +100,8 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Self {
         Self {
+            click_pending: AtomicU64::default(),
+            click_dropped: AtomicU64::default(),
             redirects: LabelledCounter::default(),
             redirect_latency: Histogram::new(),
             unknown_codes: AtomicU64::new(0),
@@ -172,8 +176,33 @@ impl Metrics {
         self.click_store_faults.increment(reason);
     }
 
+    pub fn click_queued(&self) {
+        self.click_pending.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn click_dropped(&self) {
+        self.click_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn clicks_finished(&self, count: usize) {
+        self.click_pending
+            .fetch_sub(count as u64, Ordering::Relaxed);
+    }
+    pub fn pending_clicks(&self) -> u64 {
+        self.click_pending.load(Ordering::Relaxed)
+    }
+
     pub fn render(&self) -> String {
         let mut output = String::with_capacity(4096);
+        let _ = writeln!(
+            output,
+            "# TYPE external_shortlink_click_pending gauge\nexternal_shortlink_click_pending {}",
+            self.pending_clicks()
+        );
+        emit_atomic_counter(
+            &mut output,
+            "external_shortlink_click_dropped_total",
+            "Clicks dropped on admission or rejected as invalid by PostgreSQL",
+            &self.click_dropped,
+        );
         emit_atomic_counter(
             &mut output,
             "external_shortlink_suppressed_bot_redirects_total",

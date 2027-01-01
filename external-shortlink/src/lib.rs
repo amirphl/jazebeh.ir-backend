@@ -1,3 +1,4 @@
+mod click_queue;
 pub mod config;
 pub mod database;
 pub mod domain;

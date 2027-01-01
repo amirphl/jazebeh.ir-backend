@@ -18,6 +18,9 @@ fn settings(database_url: String) -> Settings {
         pool_max_size: 2,
         db_command_timeout: Duration::from_secs(5),
         db_lock_timeout: Duration::from_secs(5),
+        click_queue_capacity: 32,
+        click_batch_size: 4,
+        click_flush_interval: Duration::from_secs(3),
         click_insert_timeout: Duration::from_millis(100),
         link_lookup_timeout: Duration::from_millis(100),
         cache_max_entries: 100,
@@ -72,7 +75,10 @@ async fn click_fetch_waits_for_lower_uncommitted_id() {
     .fetch_one(&mut *pending)
     .await
     .unwrap();
-    database.insert_click(&second).await.unwrap();
+    database
+        .insert_clicks(std::slice::from_ref(&second))
+        .await
+        .unwrap();
     let second_id: i64 = sqlx::query_scalar("SELECT click_id FROM clicks_v2 WHERE event_id=$1")
         .bind(second.event_id)
         .fetch_one(&pool)
@@ -191,10 +197,11 @@ async fn postgres_mapping_click_cursor_and_idempotency() {
 
     let stored_link = database.lookup_link(&code).await.unwrap().unwrap();
     let event = click_from_link(&stored_link, None, None, None);
-    database.insert_click(&event).await.unwrap();
-    database.insert_click(&event).await.unwrap();
+
     let second = click_from_link(&stored_link, None, None, None);
-    database.insert_click(&second).await.unwrap();
+    let batch = [event.clone(), second.clone(), event.clone()];
+    database.insert_clicks(&batch).await.unwrap();
+    database.insert_clicks(&batch).await.unwrap();
 
     let own_click_id: i64 =
         sqlx::query_scalar("SELECT click_id FROM clicks_v2 WHERE event_id = $1")
@@ -326,13 +333,7 @@ async fn automated_visits_track_without_reaching_destination() {
         }
         assert_eq!(hits.load(Ordering::Relaxed), index.div_ceil(2) as u64);
     }
-    let clicks: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks_v2 WHERE short_code = $1")
-        .bind(&code)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(clicks, 4);
-    let missing = router(state)
+    let missing = router(state.clone())
         .oneshot(
             Request::builder()
                 .uri("/unknown-preview-code")
@@ -342,6 +343,13 @@ async fn automated_visits_track_without_reaching_destination() {
         )
         .await
         .unwrap();
+    state.drain_clicks().await.unwrap();
+    let clicks: i64 = sqlx::query_scalar("SELECT count(*) FROM clicks_v2 WHERE short_code = $1")
+        .bind(&code)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(clicks, 4);
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
     server.abort();
