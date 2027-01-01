@@ -371,11 +371,38 @@ to `/etc/external-shortlink.env` on the external host. The required values are:
 `EXTERNAL_SHORTLINK_BIND_ADDR` defaults to `127.0.0.1:8081`; do not bind it
 publicly.
 
-`EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES` and
-`EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES` may each be set as high as 200,000;
-the preload value must not exceed the cache capacity. On a host with a large
-historical link catalogue, size the cache for the active campaign window rather
-than attempting to preload every historical mapping.
+### Redirect cache
+
+The public listener starts immediately. Readiness reports `warming_cache` until
+the initial preload finishes. Startup and PostgreSQL recovery load the newest
+publications first using the index on `(created_at, link_id)`. Publication time
+is the first insert into the external database. Repeat syncs, clicks and restarts
+preserve that clock. Older links use a separate 16 MiB cache for at most 60
+seconds after lookup or sync, so repeated visits can reuse the result without
+evicting recent publications. Concurrent misses for a code share a lookup.
+The service compares `metadata_revision` on uploads, lookups and recovery to
+keep delayed responses from replacing newer campaign or test metadata.
+
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS` | 86400 | Publication window in seconds |
+| `EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES` | 2000000 | Target maximum resident mappings |
+| `EXTERNAL_SHORTLINK_CACHE_PRELOAD_BATCH_SIZE` | 10000 | Rows per preload query |
+| `EXTERNAL_SHORTLINK_CACHE_MEMORY_MIB` | 1280 | Estimated weighted capacity in MiB |
+
+Either capacity limit may shorten retention. Each mapping is charged at least
+its share of the budget. The estimate includes URL and metadata sizes. Monitor
+`external_shortlink_cache_weight_bytes` against `external_shortlink_cache_budget_bytes`,
+`external_shortlink_cache_evictions_total`, and actual process RSS. The deployer
+replaces the old 50000/25000 default pair, preserves custom capacity values and
+retires `EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES`. Check customized limits before
+upgrading. The new 6 GB host profile allows 3 GiB for Rust and 2 GiB for PostgreSQL.
+The schema adds `links.metadata_revision` with a zero default and builds the
+publication index concurrently. Apply the schema before starting the new binary.
+Changing Compose limits can restart PostgreSQL. Plan an upgrade window for the
+restart and index build. The queue and cache can fill simultaneously, so allow
+headroom for allocator overhead, HTTP requests and active database batches
+when raising the cache budget above the default.
 
 For an existing installation, add
 `EXTERNAL_SHORTLINK_DB_LOCK_TIMEOUT_SECONDS=10` to
