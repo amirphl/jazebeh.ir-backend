@@ -11,7 +11,7 @@ use crate::{
 };
 
 const LINK_COLUMNS: &str = "
-    link_id, code, long_url, short_url, source_link_id, campaign_id, client_id,
+    created_at AS published_at, metadata_revision, link_id, code, long_url, short_url, source_link_id, campaign_id, client_id,
     scenario_id, scenario_name, phone_number, is_test, source_created_at, source_updated_at
 ";
 
@@ -138,14 +138,21 @@ impl Database {
         .await
     }
 
-    pub async fn preload_links(&self, limit: i64) -> Result<Vec<LinkRecord>, DatabaseError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
+    pub async fn preload_links(
+        &self,
+        cutoff: chrono::DateTime<Utc>,
+        before: (chrono::DateTime<Utc>, i64),
+        limit: i64,
+    ) -> Result<Vec<LinkRecord>, DatabaseError> {
         self.with_timeout(
             sqlx::query_as::<_, LinkRecord>(&format!(
-                "SELECT {LINK_COLUMNS} FROM links ORDER BY link_id DESC LIMIT $1"
+                "SELECT {LINK_COLUMNS} FROM links
+                 WHERE created_at > $1 AND (created_at, link_id) < ($2, $3)
+                 ORDER BY created_at DESC, link_id DESC LIMIT $4"
             ))
+            .bind(cutoff)
+            .bind(before.0)
+            .bind(before.1)
             .bind(limit)
             .fetch_all(&self.pool),
         )
@@ -326,7 +333,8 @@ impl Database {
         sqlx::query(&mapping_sql(
             "
             UPDATE links AS existing
-            SET short_url = incoming.short_url,
+            SET metadata_revision = existing.metadata_revision + 1,
+                short_url = incoming.short_url,
                 source_link_id = incoming.source_link_id,
                 campaign_id = incoming.campaign_id,
                 client_id = incoming.client_id,

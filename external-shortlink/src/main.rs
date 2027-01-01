@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
         cache_max_entries = settings.cache_max_entries,
         "starting external short-link service"
     );
-    let state = AppState::initialize(settings).await.map_err(|error| {
+    let state = AppState::new(settings).map_err(|error| {
         tracing::error!(component = logging::COMPONENT, event = "initialization_failed", error = %error, "service initialization failed");
         error
     })?;

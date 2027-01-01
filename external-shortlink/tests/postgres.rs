@@ -24,7 +24,9 @@ fn settings(database_url: String) -> Settings {
         click_insert_timeout: Duration::from_millis(100),
         link_lookup_timeout: Duration::from_millis(100),
         cache_max_entries: 100,
-        cache_preload_entries: 0,
+        cache_preload_batch_size: 2,
+        cache_ttl: Duration::from_secs(86400),
+        cache_budget_bytes: 1024 * 1024,
         admin_batch_max_links: 100,
         click_fetch_max_limit: 100,
         max_admin_body_bytes: 1024 * 1024,
@@ -154,6 +156,7 @@ async fn postgres_mapping_click_cursor_and_idempotency() {
     };
     database.upload_links(&[cleared_metadata]).await.unwrap();
     let cleared = database.lookup_link(&code).await.unwrap().unwrap();
+    assert_eq!(cleared.metadata_revision, 1);
     assert!(cleared.short_url.is_none());
     assert!(cleared.source_link_id.is_none());
     assert!(cleared.campaign_id.is_none());
@@ -353,4 +356,108 @@ async fn automated_visits_track_without_reaching_destination() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
     server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires EXTERNAL_SHORTLINK_TEST_DATABASE_URL"]
+async fn cache_preloads_recent_pages_and_expires_by_publication() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use external_shortlink::server::{AppState, router};
+    use tower::ServiceExt;
+
+    let url = env::var("EXTERNAL_SHORTLINK_TEST_DATABASE_URL").unwrap();
+    let pool = PgPool::connect(&url).await.unwrap();
+    let mut config = settings(url);
+    config.cache_ttl = Duration::from_secs(60);
+    config.link_lookup_timeout = Duration::from_secs(5);
+    config.cache_preload_batch_size = 2;
+    config.cache_max_entries = 1000;
+    let prefix = Uuid::new_v4().simple().to_string();
+    let codes: Vec<_> = (0..6).map(|i| format!("{prefix}-{i}")).collect();
+    let db = Database::new(&config).unwrap();
+    db.upload_links(&codes.iter().cloned().map(link).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE links SET created_at = now() - interval '61 seconds' WHERE code = $1")
+        .bind(&codes[5])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state = AppState::initialize(config).await.unwrap();
+    let app = router(state.clone());
+    for code in codes.iter().chain(std::iter::once(&codes[5])) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::head(format!("/{code}"))
+                    .header("user-agent", "Mozilla/5.0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+    }
+    // Hold a cold lookup open until concurrent handlers are waiting on it.
+    let cold = format!("{prefix}-cold");
+    db.upload_links(&[link(cold.clone())]).await.unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE links IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let request = Request::head(format!("/{cold}"))
+            .header("user-agent", "Mozilla/5.0")
+            .body(Body::empty())
+            .unwrap();
+        requests.spawn(app.clone().oneshot(request));
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let metrics = app
+                .clone()
+                .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let text = String::from_utf8(
+                to_bytes(metrics.into_body(), 100000)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            if text.contains("external_shortlink_cache_lookups_total{result=\"miss\"} 21") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    lock.commit().await.unwrap();
+    while let Some(result) = requests.join_next().await {
+        assert_eq!(result.unwrap().unwrap().status(), StatusCode::FOUND);
+    }
+    let response = app
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let text = String::from_utf8(
+        to_bytes(response.into_body(), 100000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        text.contains("external_shortlink_cache_lookups_total{result=\"hit\"} 6"),
+        "{text}"
+    );
+    assert!(text.contains("external_shortlink_cache_database_loads_total 2\n"));
+    state.drain_clicks().await.unwrap();
 }

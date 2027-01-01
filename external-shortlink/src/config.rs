@@ -2,7 +2,7 @@ use std::{env, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 
-const MAX_CACHE_ENTRIES: u64 = 200_000;
+const MAX_CACHE_ENTRIES: u64 = 10_000_000;
 pub const CLICK_INSERT_TIMEOUT_SECONDS: f64 = 2.0;
 pub const MINIMUM_CLICK_INSERT_TIMEOUT_SECONDS: f64 = CLICK_INSERT_TIMEOUT_SECONDS;
 
@@ -21,7 +21,9 @@ pub struct Settings {
     pub click_insert_timeout: Duration,
     pub link_lookup_timeout: Duration,
     pub cache_max_entries: u64,
-    pub cache_preload_entries: i64,
+    pub cache_preload_batch_size: i64,
+    pub cache_ttl: Duration,
+    pub cache_budget_bytes: u64,
     pub admin_batch_max_links: usize,
     pub click_fetch_max_limit: i64,
     pub max_admin_body_bytes: usize,
@@ -54,21 +56,24 @@ impl Settings {
         }
         let cache_max_entries = unsigned(
             "EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES",
-            50_000,
+            2_000_000,
             1,
             MAX_CACHE_ENTRIES,
         )?;
-        let cache_preload_entries = unsigned(
-            "EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES",
-            25_000,
-            0,
-            MAX_CACHE_ENTRIES,
+        let cache_preload_batch_size = unsigned(
+            "EXTERNAL_SHORTLINK_CACHE_PRELOAD_BATCH_SIZE",
+            10_000,
+            1,
+            20_000,
         )?;
-        if cache_preload_entries > cache_max_entries {
-            bail!(
-                "EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES cannot exceed EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES"
-            )
-        }
+        let cache_ttl = Duration::from_secs(unsigned(
+            "EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS",
+            86_400,
+            1,
+            31_536_000,
+        )?);
+        let cache_budget_bytes =
+            unsigned("EXTERNAL_SHORTLINK_CACHE_MEMORY_MIB", 1280, 1, 2048)? * 1024 * 1024;
 
         let click_flush_interval =
             seconds("EXTERNAL_SHORTLINK_CLICK_FLUSH_INTERVAL_SECONDS", 3.0, 0.01)?;
@@ -107,7 +112,9 @@ impl Settings {
                 0.001,
             )?,
             cache_max_entries,
-            cache_preload_entries: i64::try_from(cache_preload_entries)?,
+            cache_preload_batch_size: cache_preload_batch_size as i64,
+            cache_ttl,
+            cache_budget_bytes,
             admin_batch_max_links: usize::try_from(unsigned(
                 "EXTERNAL_SHORTLINK_ADMIN_BATCH_MAX_LINKS",
                 500,

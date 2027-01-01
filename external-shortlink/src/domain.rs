@@ -40,6 +40,8 @@ pub struct LinkInput {
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct LinkRecord {
+    pub metadata_revision: i64,
+    pub published_at: DateTime<Utc>,
     pub link_id: i64,
     pub code: String,
     pub long_url: String,
@@ -360,6 +362,8 @@ mod tests {
     #[test]
     fn click_events_preserve_test_mapping_status() {
         let link = LinkRecord {
+            metadata_revision: 0,
+            published_at: Utc::now(),
             link_id: 1,
             code: "test1".into(),
             long_url: "https://example.com/offer".into(),
