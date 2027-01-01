@@ -3,12 +3,6 @@ use std::{env, net::SocketAddr, time::Duration};
 use anyhow::{Context, Result, bail};
 
 const MAX_CACHE_ENTRIES: u64 = 200_000;
-/// A click is only redirected after it is durably committed, and every click
-/// write serializes behind the advisory lock that keeps the import cursor in
-/// ID order. A budget below a plausible lock wait plus WAL flush turns ordinary
-/// concurrency into `503`s, so the built-in default matches the deployed
-/// environment (see `deploy/external-shortlink.env.example` and
-/// `scripts/deploy-debian-12.sh`).
 pub const CLICK_INSERT_TIMEOUT_SECONDS: f64 = 2.0;
 pub const MINIMUM_CLICK_INSERT_TIMEOUT_SECONDS: f64 = CLICK_INSERT_TIMEOUT_SECONDS;
 
@@ -21,6 +15,9 @@ pub struct Settings {
     pub pool_max_size: u32,
     pub db_command_timeout: Duration,
     pub db_lock_timeout: Duration,
+    pub click_queue_capacity: usize,
+    pub click_batch_size: usize,
+    pub click_flush_interval: Duration,
     pub click_insert_timeout: Duration,
     pub link_lookup_timeout: Duration,
     pub cache_max_entries: u64,
@@ -73,6 +70,11 @@ impl Settings {
             )
         }
 
+        let click_flush_interval =
+            seconds("EXTERNAL_SHORTLINK_CLICK_FLUSH_INTERVAL_SECONDS", 3.0, 0.01)?;
+        if click_flush_interval > Duration::from_secs(86400) {
+            bail!("EXTERNAL_SHORTLINK_CLICK_FLUSH_INTERVAL_SECONDS must not exceed one day");
+        }
         Ok(Self {
             bind_addr,
             database_url,
@@ -85,6 +87,15 @@ impl Settings {
                 0.01,
             )?,
             db_lock_timeout: seconds("EXTERNAL_SHORTLINK_DB_LOCK_TIMEOUT_SECONDS", 10.0, 0.01)?,
+            click_queue_capacity: unsigned(
+                "EXTERNAL_SHORTLINK_CLICK_QUEUE_CAPACITY",
+                1_200_000,
+                1_000_001,
+                10_000_000,
+            )? as usize,
+            click_batch_size: unsigned("EXTERNAL_SHORTLINK_CLICK_BATCH_SIZE", 2_000, 1, 10_000)?
+                as usize,
+            click_flush_interval,
             click_insert_timeout: seconds(
                 "EXTERNAL_SHORTLINK_CLICK_INSERT_TIMEOUT_SECONDS",
                 CLICK_INSERT_TIMEOUT_SECONDS,
@@ -170,7 +181,8 @@ fn seconds(name: &str, default: f64, minimum: f64) -> Result<Duration> {
     if !parsed.is_finite() || parsed < minimum {
         bail!("{name} must be at least {minimum}")
     }
-    Ok(Duration::from_secs_f64(parsed))
+    Duration::try_from_secs_f64(parsed)
+        .with_context(|| format!("{name} exceeds the supported duration"))
 }
 
 #[cfg(test)]
