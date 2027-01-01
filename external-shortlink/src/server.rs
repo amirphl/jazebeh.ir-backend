@@ -3,7 +3,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use anyhow::{Context, Result};
@@ -27,22 +27,19 @@ use tower_http::trace::TraceLayer;
 use tracing::{debug, error, info, warn};
 
 use crate::{
+    click_queue::ClickQueue,
     config::Settings,
-    database::{Database, DatabaseError},
-    domain::{
-        ClickRecord, LinkRecord, LinkUploadRequest, click_from_link, is_valid_code,
-        unique_validated_links,
-    },
+    database::{Database, DatabaseError, click_storage_fault},
+    domain::{ClickRecord, LinkRecord, LinkUploadRequest, is_valid_code, unique_validated_links},
     metrics::Metrics,
 };
 
 const DATABASE_RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const DATABASE_SIZE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
-const CLICK_WRITE_ATTEMPTS: usize = 3;
-const CLICK_RETRY_DELAY: Duration = Duration::from_millis(20);
-
 #[derive(Clone)]
 pub struct AppState {
+    clicks: ClickQueue,
+    click_worker: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
     settings: Arc<Settings>,
     database: Database,
     cache: Cache<String, Arc<LinkRecord>>,
@@ -53,17 +50,34 @@ pub struct AppState {
 impl AppState {
     pub async fn initialize(settings: Settings) -> Result<Self> {
         let database = Database::new(&settings).context("initialize PostgreSQL pool")?;
+        let metrics = Arc::new(Metrics::default());
+        let (clicks, worker) = ClickQueue::start(database.clone(), &settings, metrics.clone());
         let state = Self {
+            clicks,
+            click_worker: Arc::new(std::sync::Mutex::new(Some(worker))),
             cache: Cache::builder()
                 .max_capacity(settings.cache_max_entries)
                 .build(),
             settings: Arc::new(settings),
             database,
-            metrics: Arc::new(Metrics::default()),
+            metrics,
             database_ready: Arc::new(AtomicBool::new(false)),
         };
         state.refresh_cache_if_available().await;
         Ok(state)
+    }
+
+    /// Called after HTTP handlers and other AppState owners have finished.
+    pub async fn drain_clicks(self) -> Result<()> {
+        let handle = self
+            .click_worker
+            .lock()
+            .expect("click worker mutex poisoned")
+            .take()
+            .context("click writer already joined")?;
+        let metrics = self.metrics.clone();
+        drop(self);
+        crate::click_queue::drain(handle, &metrics).await
     }
 
     async fn refresh_cache_if_available(&self) {
@@ -124,21 +138,25 @@ pub async fn serve(state: AppState) -> Result<()> {
         "external short-link service is listening"
     );
 
+    let clicks = state.clicks.clone();
     let shutdown = async move {
-        wait_for_shutdown_signal().await;
-        info!("shutdown signal received; stopping external short-link service");
+        tokio::select! {
+            _ = wait_for_shutdown_signal() => info!("shutdown signal received; stopping external short-link service"),
+            _ = clicks.writer_stopped() => error!("click writer stopped unexpectedly; shutting down for restart"),
+        }
         let _ = shutdown_tx.send(true);
     };
-    axum::serve(listener, router(state))
+    let server_result = axum::serve(listener, router(state.clone()))
         .with_graceful_shutdown(shutdown)
         .await
-        .context("run HTTP server")?;
+        .context("run HTTP server");
     for worker in workers {
         if let Err(error) = worker.await {
             error!(error = %error, "background worker did not stop cleanly");
         }
     }
-    Ok(())
+    state.drain_clicks().await?;
+    server_result
 }
 
 fn start_background_workers(
@@ -167,7 +185,7 @@ async fn database_reconnect_loop(state: AppState, mut shutdown: watch::Receiver<
                     Ok(()) => {}
                     Err(error) => {
                         if state.database_ready.swap(false, Ordering::AcqRel) {
-                            warn!(error = %error, "PostgreSQL became unavailable; redirects are withheld until it recovers");
+                            warn!(error = %error, "PostgreSQL became unavailable; cache misses may fail until it recovers");
                         }
                     }
                 }
@@ -302,11 +320,7 @@ async fn redirect(
     handle_redirect(&state, code, &headers, true).await
 }
 
-/// HEAD resolves the same destination but never records a click: probes, link
-/// unfurlers and prefetchers send HEAD, and none of them is a click. It also
-/// performs no durable write, so a resolved mapping is still answered while
-/// PostgreSQL is unavailable: the fail-closed rule protects the click record,
-/// not a metadata probe.
+/// HEAD resolves the destination without enqueueing a click.
 async fn head_redirect(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -388,29 +402,12 @@ async fn redirect_inner(
         }
     };
     if record_click {
-        let event = click_from_link(
-            &link,
+        state.clicks.record(
+            Arc::clone(&link),
             client_ip(headers),
             header_string(headers, header::USER_AGENT, 1024),
             header_string(headers, header::REFERER, 2048),
         );
-        if let Err(error) = persist_click(state, &event).await {
-            state.metrics.postgres_error("insert_click");
-            if let Some(fault) = click_storage_fault(&error) {
-                state.metrics.click_store_fault(fault.reason);
-                error!(
-                    event_id = %event.event_id,
-                    short_code = %event.short_code,
-                    fault = fault.reason,
-                    action = fault.action,
-                    "click rejected because the click store refused it"
-                );
-            } else {
-                error!(event_id = %event.event_id, short_code = %event.short_code, error = %error, "click persistence failed; redirect withheld");
-            }
-            return text_response(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
-        }
-        debug!(event_id = %event.event_id, short_code = %event.short_code, "click persisted; issuing redirect");
     } else {
         debug!(short_code = %link.code, "HEAD request resolved without recording a click");
     }
@@ -430,35 +427,6 @@ async fn redirect_inner(
         return StatusCode::OK.into_response();
     }
     redirect_response(&link.long_url)
-}
-
-async fn persist_click(
-    state: &AppState,
-    event: &crate::domain::ClickEvent,
-) -> Result<(), DatabaseError> {
-    let mut last_error = None;
-    for attempt in 0..CLICK_WRITE_ATTEMPTS {
-        match tokio::time::timeout(
-            state.settings.click_insert_timeout,
-            state.database.insert_click(event),
-        )
-        .await
-        {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(error)) => {
-                warn!(event_id = %event.event_id, short_code = %event.short_code, attempt = attempt + 1, max_attempts = CLICK_WRITE_ATTEMPTS, error = %error, "click persistence attempt failed");
-                last_error = Some(error);
-            }
-            Err(_) => {
-                warn!(event_id = %event.event_id, short_code = %event.short_code, attempt = attempt + 1, max_attempts = CLICK_WRITE_ATTEMPTS, timeout_ms = state.settings.click_insert_timeout.as_millis(), "click persistence attempt timed out");
-                last_error = Some(DatabaseError::Sql(sqlx::Error::PoolTimedOut));
-            }
-        }
-        if attempt + 1 < CLICK_WRITE_ATTEMPTS {
-            time::sleep(CLICK_RETRY_DELAY * u32::try_from(attempt + 1).unwrap_or(1)).await;
-        }
-    }
-    Err(last_error.unwrap_or(DatabaseError::Sql(sqlx::Error::PoolTimedOut)))
 }
 
 async fn upload_links(State(state): State<AppState>, request: Request) -> Response {
@@ -794,49 +762,6 @@ fn truncate(value: &str, maximum_bytes: usize) -> String {
     value[..end].to_owned()
 }
 
-/// PostgreSQL reports "no partition of relation ... found for row" as a
-/// check-violation SQLSTATE, so the message decides whether this is the one
-/// check violation the click path treats as a partition-schema problem.
-const MISSING_PARTITION_SQLSTATE: &str = "23514";
-/// `insufficient_privilege`: the runtime role cannot read or write an object it
-/// needs, which is a grant problem rather than a transient database problem.
-const INSUFFICIENT_PRIVILEGE_SQLSTATE: &str = "42501";
-
-/// A click-store failure that points at the deployment instead of at a transient
-/// database problem. Naming these explicitly is what keeps a day-boundary
-/// failure from looking like a random outage.
-struct StorageFault {
-    reason: &'static str,
-    action: &'static str,
-}
-
-fn click_storage_fault(error: &DatabaseError) -> Option<StorageFault> {
-    let DatabaseError::Sql(sqlx::Error::Database(database_error)) = error else {
-        return None;
-    };
-    match database_error.code().as_deref() {
-        // The service schema installs a default partition precisely so this
-        // cannot happen; a match means the schema is stale.
-        Some(MISSING_PARTITION_SQLSTATE)
-            if database_error
-                .message()
-                .contains("no partition of relation") =>
-        {
-            Some(StorageFault {
-                reason: "missing_partition",
-                action: "clicks_v2 has no partition for this click day and no default partition; apply the deployment schema",
-            })
-        }
-        // Queries name the partitioned parent, so this is about the parent's
-        // grants or another click-store object, not about a partition's own ACL.
-        Some(INSUFFICIENT_PRIVILEGE_SQLSTATE) => Some(StorageFault {
-            reason: "permission_denied",
-            action: "the runtime role lacks privileges on the click store; run the partition maintenance unit or deploy to reconcile grants",
-        }),
-        _ => None,
-    }
-}
-
 fn redirect_response(destination: &str) -> Response {
     let Ok(location) = HeaderValue::from_str(destination) else {
         error!(
@@ -866,6 +791,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::database::{INSUFFICIENT_PRIVILEGE_SQLSTATE, MISSING_PARTITION_SQLSTATE};
 
     fn settings() -> Settings {
         Settings {
@@ -876,6 +802,9 @@ mod tests {
             pool_max_size: 1,
             db_command_timeout: Duration::from_millis(50),
             db_lock_timeout: Duration::from_millis(50),
+            click_queue_capacity: 32,
+            click_batch_size: 4,
+            click_flush_interval: Duration::from_secs(3),
             click_insert_timeout: Duration::from_millis(5),
             link_lookup_timeout: Duration::from_millis(5),
             cache_max_entries: 100,
@@ -907,7 +836,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cached_mapping_withholds_redirect_when_database_is_down() {
+    async fn cached_mapping_redirects_when_database_is_down() {
         let state = AppState::initialize(settings()).await.unwrap();
         state.cache.insert("abc1".to_owned(), Arc::new(link()));
         let response = router(state.clone())
@@ -919,7 +848,26 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(state.metrics.pending_clicks(), 1);
+    }
+
+    #[tokio::test]
+    async fn saturated_queue_drops_analytics_and_serves_redirect() {
+        let mut config = settings();
+        config.click_queue_capacity = 1;
+        let state = AppState::initialize(config).await.unwrap();
+        let mapping = Arc::new(link());
+        state.cache.insert(mapping.code.clone(), mapping.clone());
+        state.clicks.record(mapping, None, None, None);
+        let response = redirect_inner(&state, "abc1".to_owned(), &HeaderMap::new(), true).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert!(
+            state
+                .metrics
+                .render()
+                .contains("external_shortlink_click_dropped_total 1")
+        );
     }
 
     #[tokio::test]
@@ -968,7 +916,7 @@ mod tests {
         let state = AppState::initialize(settings()).await.unwrap();
         state.cache.insert("abc1".to_owned(), Arc::new(link()));
         for (path, status) in [
-            ("/abc1", StatusCode::SERVICE_UNAVAILABLE),
+            ("/abc1", StatusCode::OK),
             ("/invalid!", StatusCode::NOT_FOUND),
             ("/missing", StatusCode::SERVICE_UNAVAILABLE),
         ] {
@@ -990,7 +938,7 @@ mod tests {
             state
                 .metrics
                 .render()
-                .contains("external_shortlink_suppressed_bot_redirects_total 0")
+                .contains("external_shortlink_suppressed_bot_redirects_total 1")
         );
     }
 
