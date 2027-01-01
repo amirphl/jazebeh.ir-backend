@@ -15,7 +15,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use moka::sync::Cache;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -30,7 +29,8 @@ use crate::{
     click_queue::ClickQueue,
     config::Settings,
     database::{Database, DatabaseError, click_storage_fault},
-    domain::{ClickRecord, LinkRecord, LinkUploadRequest, is_valid_code, unique_validated_links},
+    domain::{ClickRecord, LinkUploadRequest, is_valid_code, unique_validated_links},
+    link_cache::LinkCache,
     metrics::Metrics,
 };
 
@@ -42,29 +42,32 @@ pub struct AppState {
     click_worker: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
     settings: Arc<Settings>,
     database: Database,
-    cache: Cache<String, Arc<LinkRecord>>,
+    cache: LinkCache,
     metrics: Arc<Metrics>,
     database_ready: Arc<AtomicBool>,
 }
 
 impl AppState {
     pub async fn initialize(settings: Settings) -> Result<Self> {
+        let state = Self::new(settings)?;
+        state.refresh_cache_if_available().await;
+        Ok(state)
+    }
+
+    /// Bind HTTP before the first background preload on large installations.
+    pub fn new(settings: Settings) -> Result<Self> {
         let database = Database::new(&settings).context("initialize PostgreSQL pool")?;
         let metrics = Arc::new(Metrics::default());
         let (clicks, worker) = ClickQueue::start(database.clone(), &settings, metrics.clone());
-        let state = Self {
+        Ok(Self {
             clicks,
             click_worker: Arc::new(std::sync::Mutex::new(Some(worker))),
-            cache: Cache::builder()
-                .max_capacity(settings.cache_max_entries)
-                .build(),
+            cache: LinkCache::new(&settings),
             settings: Arc::new(settings),
             database,
             metrics,
             database_ready: Arc::new(AtomicBool::new(false)),
-        };
-        state.refresh_cache_if_available().await;
-        Ok(state)
+        })
     }
 
     /// Called after HTTP handlers and other AppState owners have finished.
@@ -81,20 +84,10 @@ impl AppState {
     }
 
     async fn refresh_cache_if_available(&self) {
-        match self
-            .database
-            .preload_links(self.settings.cache_preload_entries)
-            .await
-        {
-            Ok(links) => {
-                for link in links {
-                    self.cache.insert(link.code.clone(), Arc::new(link));
-                }
+        match self.cache.preload(&self.database, &self.settings).await {
+            Ok(loaded) => {
                 self.database_ready.store(true, Ordering::Release);
-                info!(
-                    cached_links = self.cache.entry_count(),
-                    "link cache preload completed"
-                );
+                info!(cached_links = loaded, "link cache preload completed");
             }
             Err(error) => {
                 self.database_ready.store(false, Ordering::Release);
@@ -177,10 +170,14 @@ async fn database_reconnect_loop(state: AppState, mut shutdown: watch::Receiver<
         tokio::select! {
             _ = shutdown.changed() => return,
             _ = interval.tick() => {
+                state.cache.maintain();
                 match state.database.ping().await {
-                    Ok(()) if !state.database_ready.swap(true, Ordering::AcqRel) => {
-                        info!("PostgreSQL recovered; preloading link cache");
-                        state.refresh_cache_if_available().await;
+                    Ok(()) if !state.database_ready.load(Ordering::Acquire) => {
+                        info!("PostgreSQL available; preloading link cache");
+                        tokio::select! {
+                            _ = shutdown.changed() => return,
+                            _ = state.refresh_cache_if_available() => {}
+                        }
                     }
                     Ok(()) => {}
                     Err(error) => {
@@ -287,6 +284,10 @@ async fn healthz() -> impl IntoResponse {
 
 async fn readyz(State(state): State<AppState>) -> Response {
     match state.database.ping().await {
+        Ok(()) if !state.database_ready.load(Ordering::Acquire) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({"status": "warming_cache", "postgres": true}),
+        ),
         Ok(()) => json_response(
             StatusCode::OK,
             serde_json::json!({"status": "ready", "postgres": true}),
@@ -307,7 +308,7 @@ async fn metrics(State(state): State<AppState>) -> Response {
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        state.metrics.render(),
+        state.metrics.render() + &state.cache.metrics(),
     )
         .into_response()
 }
@@ -375,15 +376,11 @@ async fn redirect_inner(
         state.metrics.cache_lookup("miss");
         match tokio::time::timeout(
             state.settings.link_lookup_timeout,
-            state.database.lookup_link(&code),
+            state.cache.lookup(&state.database, &code),
         )
         .await
         {
-            Ok(Ok(Some(link))) => {
-                let link = Arc::new(link);
-                state.cache.insert(code.clone(), Arc::clone(&link));
-                link
-            }
+            Ok(Ok(Some(link))) => link,
             Ok(Ok(None)) => {
                 state.metrics.unknown_code();
                 warn!(short_code = %code, "redirect target was not found");
@@ -464,22 +461,21 @@ async fn upload_links(State(state): State<AppState>, request: Request) -> Respon
     };
     match state.database.upload_links(&links).await {
         Ok(result) => {
-            for link in &result.persisted {
-                state
-                    .cache
-                    .insert(link.code.clone(), Arc::new(link.clone()));
+            let persisted = result.persisted.len();
+            for link in result.persisted {
+                state.cache.insert(Arc::new(link));
             }
             state.metrics.mapping_upload("success");
             state.metrics.mapping_upload_succeeded();
             info!(
-                persisted = result.persisted.len(),
+                persisted,
                 created = result.created,
                 existing = result.existing,
                 "mapping batch persisted"
             );
             json_response(
                 StatusCode::OK,
-                serde_json::json!({"persisted": result.persisted.len(), "created": result.created, "existing": result.existing}),
+                serde_json::json!({"persisted": persisted, "created": result.created, "existing": result.existing}),
             )
         }
         Err(DatabaseError::MappingConflict(codes)) => {
@@ -792,6 +788,7 @@ mod tests {
 
     use super::*;
     use crate::database::{INSUFFICIENT_PRIVILEGE_SQLSTATE, MISSING_PARTITION_SQLSTATE};
+    use crate::domain::LinkRecord;
 
     fn settings() -> Settings {
         Settings {
@@ -808,7 +805,9 @@ mod tests {
             click_insert_timeout: Duration::from_millis(5),
             link_lookup_timeout: Duration::from_millis(5),
             cache_max_entries: 100,
-            cache_preload_entries: 0,
+            cache_preload_batch_size: 2,
+            cache_ttl: Duration::from_secs(86400),
+            cache_budget_bytes: 1024 * 1024,
             admin_batch_max_links: 100,
             click_fetch_max_limit: 100,
             max_admin_body_bytes: 1024 * 1024,
@@ -819,6 +818,8 @@ mod tests {
 
     fn link() -> LinkRecord {
         LinkRecord {
+            metadata_revision: 0,
+            published_at: chrono::Utc::now(),
             link_id: 7,
             code: "abc1".to_owned(),
             long_url: "https://example.com/destination".to_owned(),
@@ -835,10 +836,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn delayed_upload_cannot_replace_newer_click_metadata() {
+        let cache = LinkCache::new(&settings());
+        let stale = link();
+        let mut current = stale.clone();
+        current.metadata_revision = 1;
+        current.is_test = true;
+        cache.insert(Arc::new(current));
+        cache.insert(Arc::new(stale));
+        assert!(cache.get("abc1").unwrap().is_test);
+    }
+
+    #[test]
+    fn hits_do_not_extend_the_publication_window() {
+        let mut config = settings();
+        config.cache_ttl = Duration::from_secs(1);
+        let cache = LinkCache::new(&config);
+        let mut mapping = link();
+        mapping.published_at -= chrono::Duration::milliseconds(800);
+        cache.insert(Arc::new(mapping));
+        assert!(cache.get("abc1").is_some());
+        std::thread::sleep(Duration::from_millis(250));
+        cache.maintain();
+        assert!(cache.get("abc1").is_none());
+    }
+
+    #[test]
+    fn cache_evicts_under_capacity_pressure() {
+        let mut config = settings();
+        config.cache_max_entries = 2;
+        let cache = LinkCache::new(&config);
+        for i in 0..3 {
+            let mut mapping = link();
+            mapping.code = format!("code{i}");
+            cache.insert(Arc::new(mapping));
+            cache.maintain();
+        }
+        assert!(cache.get("code2").is_some());
+        assert!(cache.get("code0").is_none());
+        assert!(
+            cache
+                .metrics()
+                .contains("external_shortlink_cache_evictions_total 1")
+        );
+    }
+
     #[tokio::test]
     async fn cached_mapping_redirects_when_database_is_down() {
         let state = AppState::initialize(settings()).await.unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
+        state.cache.insert(Arc::new(link()));
         let response = router(state.clone())
             .oneshot(
                 HttpRequest::builder()
@@ -858,7 +905,7 @@ mod tests {
         config.click_queue_capacity = 1;
         let state = AppState::initialize(config).await.unwrap();
         let mapping = Arc::new(link());
-        state.cache.insert(mapping.code.clone(), mapping.clone());
+        state.cache.insert(mapping.clone());
         state.clicks.record(mapping, None, None, None);
         let response = redirect_inner(&state, "abc1".to_owned(), &HeaderMap::new(), true).await;
         assert_eq!(response.status(), StatusCode::FOUND);
@@ -873,7 +920,7 @@ mod tests {
     #[tokio::test]
     async fn automated_head_requests_are_suppressed_without_recording_clicks() {
         let state = AppState::initialize(settings()).await.unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
+        state.cache.insert(Arc::new(link()));
         for (ua, ip) in [
             ("GoogleMessages", "192.0.2.1"),
             ("curl/8.0", "192.0.2.1"),
@@ -914,7 +961,7 @@ mod tests {
     #[tokio::test]
     async fn bot_requests_preserve_errors_when_database_is_down() {
         let state = AppState::initialize(settings()).await.unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
+        state.cache.insert(Arc::new(link()));
         for (path, status) in [
             ("/abc1", StatusCode::OK),
             ("/invalid!", StatusCode::NOT_FOUND),
@@ -961,7 +1008,7 @@ mod tests {
     #[tokio::test]
     async fn cached_mapping_answers_head_without_recording_a_click() {
         let state = AppState::initialize(settings()).await.unwrap();
-        state.cache.insert("abc1".to_owned(), Arc::new(link()));
+        state.cache.insert(Arc::new(link()));
         let response = router(state)
             .oneshot(
                 HttpRequest::builder()

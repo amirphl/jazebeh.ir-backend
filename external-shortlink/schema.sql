@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS links (
     CONSTRAINT links_http_destination CHECK (long_url ~* '^https?://')
 );
 
+-- Order cache refreshes when responses from concurrent uploads arrive out of order.
+ALTER TABLE links ADD COLUMN IF NOT EXISTS metadata_revision BIGINT NOT NULL DEFAULT 0;
+
+-- Keyset pagination for the redirect cache, including existing publications.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_published ON links (created_at, link_id);
+
 CREATE TABLE IF NOT EXISTS clicks (
     click_id BIGSERIAL PRIMARY KEY,
     event_id UUID NOT NULL UNIQUE,

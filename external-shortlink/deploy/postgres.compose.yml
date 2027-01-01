@@ -13,13 +13,13 @@ services:
       - -c
       - max_connections=64
       - -c
-      - shared_buffers=3GB
+      - shared_buffers=512MB
       - -c
       - work_mem=8MB
       - -c
-      - maintenance_work_mem=512MB
+      - maintenance_work_mem=128MB
       - -c
-      - effective_cache_size=9GB
+      - effective_cache_size=2GB
       - -c
       - wal_compression=on
       - -c
@@ -38,8 +38,8 @@ services:
       - checkpoint_timeout=15min
       - -c
       - max_wal_size=8GB
-    shm_size: 3gb
-    mem_limit: 10g
+    shm_size: 512mb
+    mem_limit: 2g
     cpus: 4.0
     security_opt:
       - no-new-privileges:true

@@ -33,7 +33,7 @@ readonly DOCKER_APT_SOURCE='/etc/apt/sources.list.d/external-shortlink-docker.so
 readonly LOG_DIR='/var/log/external-shortlink'
 readonly DEPLOY_LOG="$LOG_DIR/deploy.log"
 readonly RUST_TOOLCHAIN='1.85.0'
-readonly MINIMUM_MEMORY_KIB=3800000
+readonly MINIMUM_MEMORY_KIB=5600000
 readonly MINIMUM_ROOT_FREE_KIB=$((20 * 1024 * 1024))
 
 PRODUCTION_IP=''
@@ -265,7 +265,7 @@ verify_deployment_account_and_capacity() {
     memory_kib="$(awk '/MemTotal:/ { print $2; exit }' /proc/meminfo)"
     root_free_kib="$(df -Pk / | awk 'NR == 2 { print $4 }')"
     [[ "$cores" =~ ^[0-9]+$ && "$cores" -ge 4 ]] || die 'at least 4 vCPUs are required'
-    [[ "$memory_kib" =~ ^[0-9]+$ && "$memory_kib" -ge "$MINIMUM_MEMORY_KIB" ]] || die 'at least 4 GB RAM is required'
+    [[ "$memory_kib" =~ ^[0-9]+$ && "$memory_kib" -ge "$MINIMUM_MEMORY_KIB" ]] || die 'at least 6 GB RAM is required'
     [[ "$root_free_kib" =~ ^[0-9]+$ && "$root_free_kib" -ge "$MINIMUM_ROOT_FREE_KIB" ]] || die 'at least 20 GiB free space is required on /'
     log "host verified: debian=12 user=$DEPLOYMENT_USER vcpus=$cores memory_kib=$memory_kib root_free_kib=$root_free_kib"
 }
@@ -630,7 +630,24 @@ write_service_env() {
             'EXTERNAL_SHORTLINK_DB_COMMAND_TIMEOUT_SECONDS=15' \
             'EXTERNAL_SHORTLINK_DB_LOCK_TIMEOUT_SECONDS=10' \
             'EXTERNAL_SHORTLINK_CLICK_INSERT_TIMEOUT_SECONDS=2'
-        awk '!/^(EXTERNAL_SHORTLINK_DATABASE_URL|EXTERNAL_SHORTLINK_API_TOKEN|EXTERNAL_SHORTLINK_DB_COMMAND_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_DB_LOCK_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_CLICK_INSERT_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_SPOOL_PATH|EXTERNAL_SHORTLINK_SPOOL_MAX_BYTES|EXTERNAL_SHORTLINK_SPOOL_MAX_EVENTS|EXTERNAL_SHORTLINK_SPOOL_REPLAY_BATCH_SIZE|EXTERNAL_SHORTLINK_SPOOL_REPLAY_INTERVAL_SECONDS|EXTERNAL_SHORTLINK_SPOOL_OPERATION_TIMEOUT_SECONDS)=/' "$source_env"
+        # Upgrade the legacy 50k/25k defaults together. Keep explicit capacity overrides.
+        awk '
+            /^EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES=25000$/ { legacy=1 }
+            /^EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES=/ { next }
+            /^EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES=/ { capacity=$0; next }
+            /^EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS=/ { ttl=1 }
+            /^EXTERNAL_SHORTLINK_CACHE_PRELOAD_BATCH_SIZE=/ { batch=1 }
+            /^EXTERNAL_SHORTLINK_CACHE_MEMORY_MIB=/ { memory=1 }
+            !/^(EXTERNAL_SHORTLINK_DATABASE_URL|EXTERNAL_SHORTLINK_API_TOKEN|EXTERNAL_SHORTLINK_DB_COMMAND_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_DB_LOCK_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_CLICK_INSERT_TIMEOUT_SECONDS|EXTERNAL_SHORTLINK_SPOOL_PATH|EXTERNAL_SHORTLINK_SPOOL_MAX_BYTES|EXTERNAL_SHORTLINK_SPOOL_MAX_EVENTS|EXTERNAL_SHORTLINK_SPOOL_REPLAY_BATCH_SIZE|EXTERNAL_SHORTLINK_SPOOL_REPLAY_INTERVAL_SECONDS|EXTERNAL_SHORTLINK_SPOOL_OPERATION_TIMEOUT_SECONDS)=/ { print }
+            END {
+                if (!capacity || (legacy && capacity == "EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES=50000"))
+                    capacity="EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES=2000000"
+                print capacity
+                if (!ttl) print "EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS=86400"
+                if (!batch) print "EXTERNAL_SHORTLINK_CACHE_PRELOAD_BATCH_SIZE=10000"
+                if (!memory) print "EXTERNAL_SHORTLINK_CACHE_MEMORY_MIB=1280"
+            }
+        ' "$source_env"
     } > "$temporary"
     install -o root -g "$SERVICE_GROUP" -m 0640 "$temporary" "$SERVICE_ENV"
     rm -f -- "$temporary"
@@ -821,7 +838,7 @@ configure_firewall() {
 
 wait_for_service_readiness() {
     local attempt
-    for attempt in $(seq 1 30); do
+    for attempt in $(seq 1 300); do
         if curl --fail --silent --show-error http://127.0.0.1:8081/readyz >/dev/null; then
             return 0
         fi

@@ -38,8 +38,8 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 ReadWritePaths=/var/lib/external-shortlink
 UMask=0027
-MemoryHigh=1G
-MemoryMax=1536M
+MemoryHigh=2560M
+MemoryMax=3G
 TasksMax=256
 CPUWeight=200
 

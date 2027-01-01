@@ -20,3 +20,8 @@ groups:
         expr: increase(external_shortlink_click_dropped_total[5m]) > 0
         labels: { severity: critical }
         annotations: { summary: "External short-link dropped click events" }
+      - alert: ExternalShortlinkCachePressure
+        expr: external_shortlink_cache_weight_bytes / external_shortlink_cache_budget_bytes > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "External redirect cache exceeds 90% of its weighted capacity" }

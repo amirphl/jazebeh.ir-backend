@@ -31,6 +31,33 @@ class DeploymentGuardsTest(unittest.TestCase):
                     self.assertEqual("alert" in result.stdout, usage >= 90)
                     self.assertEqual("stop external-shortlink.service" in result.stdout, usage >= 90)
 
+    def test_cache_upgrade_preserves_custom_limits(self):
+        source = (SCRIPTS / "deploy-debian-12.sh").read_text()
+        start = source.index("        awk '", source.index("write_service_env()"))
+        end = source.index('    } > "$temporary"', start)
+        for capacity, expected in [(50000, 2000000), (150000, 150000)]:
+            with self.subTest(capacity=capacity), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory, "service.env")
+                path.write_text(
+                    f"EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES={capacity}\n"
+                    "EXTERNAL_SHORTLINK_CACHE_PRELOAD_ENTRIES=25000\n"
+                    "EXTERNAL_SHORTLINK_CLICK_BATCH_SIZE=5000\n"
+                    "EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS=7200\n"
+                )
+                for _ in range(2):
+                    result = subprocess.check_output(
+                        ["bash", "-c", source[start:end]],
+                        env={**os.environ, "source_env": str(path)}, text=True,
+                    )
+                    path.write_text(result)
+                self.assertCountEqual(result.splitlines(), [
+                    f"EXTERNAL_SHORTLINK_CACHE_MAX_ENTRIES={expected}",
+                    "EXTERNAL_SHORTLINK_CLICK_BATCH_SIZE=5000",
+                    "EXTERNAL_SHORTLINK_CACHE_TTL_SECONDS=7200",
+                    "EXTERNAL_SHORTLINK_CACHE_PRELOAD_BATCH_SIZE=10000",
+                    "EXTERNAL_SHORTLINK_CACHE_MEMORY_MIB=1280",
+                ])
+
     def test_legacy_queue(self):
         with tempfile.TemporaryDirectory() as directory:
             env_file = Path(directory, "service.env")
